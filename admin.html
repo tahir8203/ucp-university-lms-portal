@@ -98,7 +98,12 @@
       <div class="tab-pane fade" id="admin-student-accounts-pane" role="tabpanel" aria-labelledby="admin-student-accounts-tab" tabindex="0">
         <section class="card">
           <h2>Student Login Accounts</h2>
-          <p class="meta">Admin can view current student passwords and reset them if students forget or change credentials.</p>
+          <p class="meta">Students sign in with Firebase Authentication. Admin can view current student passwords and reset them if students forget them.</p>
+          <div id="legacyMigrationPanel" class="hidden">
+            <p class="message bad"><strong>Action required:</strong> <span id="legacyStudentAuthCount">0</span> student password record(s) are still stored in the old, publicly readable format. Move them to Firebase Authentication. Students keep their current passwords.</p>
+            <button id="migrateStudentAuthBtn" type="button">Migrate student logins</button>
+            <p id="migrateStudentAuthMsg" class="meta"></p>
+          </div>
           <div class="table-wrap">
             <table id="studentAccountsTable">
               <thead>

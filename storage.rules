@@ -6,7 +6,7 @@ service firebase.storage {
     }
 
     function role() {
-      return signedIn()
+      return signedIn() && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
         ? firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role
         : null;
     }
@@ -15,25 +15,43 @@ service firebase.storage {
       return role() == "teacher";
     }
 
+    function isAdmin() {
+      return role() == "admin";
+    }
+
+    function isStudent() {
+      return signedIn() && firestore.exists(/databases/(default)/documents/studentAccounts/$(request.auth.uid));
+    }
+
+    function teacherOwnsAssignment(assignmentId) {
+      return isTeacher()
+        && firestore.exists(/databases/(default)/documents/assignments/$(assignmentId))
+        && firestore.get(/databases/(default)/documents/assignments/$(assignmentId)).data.teacherId == request.auth.uid;
+    }
+
     match /teachers/{teacherId}/classes/{classId}/lectures/{allPaths=**} {
-      allow read: if true;
+      allow read: if signedIn();
       allow create, update: if isTeacher()
         && request.auth.uid == teacherId
         && request.resource.size <= 10 * 1024 * 1024;
-      allow delete: if isTeacher() && request.auth.uid == teacherId;
+      allow delete: if (isTeacher() && request.auth.uid == teacherId) || isAdmin();
     }
 
     match /teachers/{teacherId}/classes/{classId}/helping/{allPaths=**} {
-      allow read: if true;
+      allow read: if signedIn();
       allow create, update: if isTeacher()
         && request.auth.uid == teacherId
         && request.resource.size <= 15 * 1024 * 1024;
-      allow delete: if isTeacher() && request.auth.uid == teacherId;
+      allow delete: if (isTeacher() && request.auth.uid == teacherId) || isAdmin();
     }
 
     match /assignments/{assignmentId}/{allPaths=**} {
-      allow read: if true;
-      allow write: if true;
+      allow read: if signedIn();
+      // Students upload new files only (no overwriting someone else's), max 10 MB.
+      allow create: if (isStudent() || isTeacher() || isAdmin())
+        && request.resource.size <= 10 * 1024 * 1024;
+      allow update: if false;
+      allow delete: if teacherOwnsAssignment(assignmentId) || isAdmin();
     }
   }
 }

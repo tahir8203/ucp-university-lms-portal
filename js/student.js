@@ -958,11 +958,11 @@ function wirePasswordChange() {
 }
 
 async function boot() {
-  state.student = requireStudentSession();
-  state.studentId = state.student.rollNo.trim().toLowerCase().replaceAll(" ", "_");
+  state.student = await requireStudentSession();
+  state.studentId = state.student.id || state.student.rollNo.trim().toLowerCase().replaceAll(" ", "_");
   qs("#whoami").textContent = `${state.student.name} (${state.student.rollNo})`;
-  qs("#logoutBtn").addEventListener("click", () => {
-    logoutStudent();
+  qs("#logoutBtn").addEventListener("click", async () => {
+    await logoutStudent().catch(() => {});
     window.location.href = "./index.html";
   });
 

@@ -29,7 +29,7 @@ import {
   deleteObject,
 } from "https://www.gstatic.com/firebasejs/12.9.0/firebase-storage.js";
 
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: "AIzaSyD5OUeGjmqJGOv-xW65aPM4YcFDTWgFxcQ",
   authDomain: "quiz-lms-d8f96.firebaseapp.com",
   projectId: "quiz-lms-d8f96",

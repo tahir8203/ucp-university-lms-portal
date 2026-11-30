@@ -1,4 +1,4 @@
-const CACHE_NAME = "university-lms-v11";
+const CACHE_NAME = "university-lms-v12";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -14,8 +14,8 @@ const APP_SHELL = [
   "./js/utils.js",
   "./js/index.js",
   "./js/admin.js",
-  "./js/teacher.js?v=20260901-2",
-  "./js/student.js?v=20260901-2",
+  "./js/teacher.js?v=20261130-1",
+  "./js/student.js?v=20261130-1",
   "./js/certificate.js",
   "./js/fileStore.js",
   "./js/file-viewer.js",

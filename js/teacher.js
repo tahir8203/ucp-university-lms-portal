@@ -1,4 +1,4 @@
-import { requireStaffRole, logoutStaff, generateStudentPassword, setStudentPasswordRecord } from "./auth.js";
+import { requireStaffRole, logoutStaff, provisionStudentAccount, studentIdFromRoll } from "./auth.js";
 import { parseCSV, qs, qsa, fmtDate, escapeHtml, studentKey, formatFileSize, withLectureSequence } from "./utils.js";
 import {
   db,
@@ -1708,32 +1708,34 @@ function wireStaticEvents() {
       const selectedClass = state.classes.find((c) => c.id === classId);
       let enrolled = 0;
       const credentials = [];
+      const failed = [];
       for (const row of rows) {
         const rollNo = row.rollno || row.roll_no || row.roll || row["roll number"] || "";
         const name = row.name || row.student || "";
         const rawPassword = row.password || row.pass || row["login password"] || "";
         if (!rollNo || !name) continue;
-        const studentId = rollNo.trim().toLowerCase().replaceAll(" ", "_");
+        const studentId = studentIdFromRoll(rollNo);
         const manualPassword = String(rawPassword || "").trim();
-        const authRef = doc(db, "studentAuth", studentId);
-        const existingAuthSnap = await getDoc(authRef);
-        const existingAuth = existingAuthSnap.exists() ? existingAuthSnap.data() : null;
-        const loginPassword = manualPassword || existingAuth?.passwordPlain || generateStudentPassword();
         await setDoc(doc(db, "students", studentId), {
           rollNo: rollNo.trim(),
           name: name.trim(),
           nameLower: name.trim().toLowerCase(),
         }, { merge: true });
-        const shouldResetPassword = !existingAuth || !!manualPassword || !existingAuth?.passwordPlain;
-        if (shouldResetPassword) {
-          await setStudentPasswordRecord(studentId, {
+        let loginPassword = "";
+        try {
+          const account = await provisionStudentAccount({
+            studentId,
             rollNo: rollNo.trim(),
-            studentName: name.trim(),
-            password: loginPassword,
+            name: name.trim(),
+            password: manualPassword,
             changedByRole: "teacher",
             changedById: state.me.uid,
             mustChangePassword: true,
           });
+          loginPassword = account.password;
+        } catch (err) {
+          failed.push(`${rollNo.trim()}: ${err.message || err}`);
+          continue;
         }
         const enrollmentId = `${classId}_${studentId}`;
         await setDoc(doc(db, "enrollments", enrollmentId), {
@@ -1757,7 +1759,10 @@ function wireStaticEvents() {
       state.lastEnrollCredentials = credentials;
       renderEnrollCredentials();
       e.target.reset();
-      setClassEnrollMsg(`Enrollment upload complete. ${enrolled} student(s) processed. Login passwords are generated and stored.`);
+      setClassEnrollMsg(
+        `Enrollment upload complete. ${enrolled} student(s) processed.`
+        + (failed.length ? ` ${failed.length} failed: ${failed.join("; ")}` : " Student logins are ready.")
+      );
     } catch (err) {
       setClassEnrollMsg(err.message || "Enrollment upload failed.");
     }

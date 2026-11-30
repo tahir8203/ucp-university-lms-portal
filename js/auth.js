@@ -1,19 +1,35 @@
+import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/12.9.0/firebase-app.js";
 import {
+  initializeAuth,
+  inMemoryPersistence,
   signInWithEmailAndPassword,
   onAuthStateChanged,
   signOut,
   createUserWithEmailAndPassword,
+  updatePassword,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
 } from "https://www.gstatic.com/firebasejs/12.9.0/firebase-auth.js";
-import { auth, db, doc, getDoc, collection, getDocs, query, where, setDoc, updateDoc, serverTimestamp } from "./firebase.js";
+import {
+  auth,
+  db,
+  firebaseConfig,
+  doc,
+  getDoc,
+  getDocs,
+  collection,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  serverTimestamp,
+} from "./firebase.js";
 import { studentKey } from "./utils.js";
 
 const STUDENT_SESSION_KEY = "lms_student_session";
 const PW_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789@#$%";
-const encoder = new TextEncoder();
-
-function bytesToHex(bytes) {
-  return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
-}
+// Students sign in with Firebase Auth using a synthetic email derived from their roll number.
+// This domain belongs to the Firebase project, so no real mailbox receives anything.
+const STUDENT_EMAIL_DOMAIN = `students.${firebaseConfig.projectId}.firebaseapp.com`;
 
 function randomString(length = 16) {
   const arr = new Uint8Array(length);
@@ -21,59 +37,166 @@ function randomString(length = 16) {
   return Array.from(arr).map((v) => PW_CHARS[v % PW_CHARS.length]).join("");
 }
 
-async function digestHex(text) {
-  const hash = await crypto.subtle.digest("SHA-256", encoder.encode(text));
-  return bytesToHex(new Uint8Array(hash));
-}
-
-async function passwordHashWithSalt(password, salt) {
-  return digestHex(`${salt}::${String(password || "")}`);
-}
-
 export function generateStudentPassword(length = 10) {
   return randomString(Math.max(8, Number(length) || 10));
 }
 
-export async function createStudentPasswordPayload(password) {
-  const cleanPassword = String(password || "").trim();
-  if (cleanPassword.length < 6) throw new Error("Password must be at least 6 characters.");
-  const salt = randomString(20);
-  const passwordHash = await passwordHashWithSalt(cleanPassword, salt);
-  return {
-    passwordSalt: salt,
-    passwordHash,
-    passwordPlain: cleanPassword,
-  };
+export function studentIdFromRoll(rollNo) {
+  return String(rollNo || "").trim().toLowerCase().replaceAll(" ", "_");
 }
 
-export async function setStudentPasswordRecord(studentId, {
+export function studentEmail(studentId) {
+  const id = String(studentId || "").trim().toLowerCase();
+  if (!id) throw new Error("Student ID is required.");
+  const safe = /^[a-z0-9][a-z0-9._-]*[a-z0-9]$|^[a-z0-9]$/.test(id) && !id.includes("..");
+  const local = safe
+    ? id
+    : `x-${Array.from(new TextEncoder().encode(id)).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  return `${local}@${STUDENT_EMAIL_DOMAIN}`;
+}
+
+// A second Firebase app instance lets staff create / update student logins
+// without signing the teacher or admin out of the main app.
+let provisionerAuth = null;
+function getProvisionerAuth() {
+  if (provisionerAuth) return provisionerAuth;
+  const existing = getApps().find((a) => a.name === "student-provisioner");
+  const app = existing || initializeApp(firebaseConfig, "student-provisioner");
+  provisionerAuth = initializeAuth(app, { persistence: inMemoryPersistence });
+  return provisionerAuth;
+}
+
+/**
+ * Create (or update) the Firebase Auth login for a student. Staff only.
+ * - New student: creates the account with `password` (or a generated one).
+ * - Existing student + `password`: changes the password to `password`.
+ * - Existing student, no `password`: keeps the current password.
+ * Returns { password, uid, created, changed }.
+ */
+export async function provisionStudentAccount({
+  studentId,
   rollNo,
-  studentName,
-  password,
+  name,
+  password = "",
   mustChangePassword = true,
   changedByRole = "teacher",
   changedById = "",
 }) {
-  const payload = await createStudentPasswordPayload(password);
-  await setDoc(doc(db, "studentAuth", studentId), {
-    studentId,
-    rollNo: (rollNo || "").trim(),
-    studentName: (studentName || "").trim(),
-    nameLower: (studentName || "").trim().toLowerCase(),
-    ...payload,
-    mustChangePassword: !!mustChangePassword,
-    lastChangedByRole: changedByRole,
-    lastChangedById: changedById || "",
-    passwordChangedAt: serverTimestamp(),
+  const id = String(studentId || "").trim();
+  const cleanRoll = String(rollNo || "").trim();
+  const cleanName = String(name || "").trim();
+  if (!id || !cleanRoll || !cleanName) throw new Error("Student ID, roll number and name are required.");
+  const requested = String(password || "").trim();
+  if (requested && requested.length < 6) throw new Error("Password must be at least 6 characters.");
+
+  const email = studentEmail(id);
+  const secretRef = doc(db, "studentSecrets", id);
+  const secretSnap = await getDoc(secretRef);
+  const knownPassword = secretSnap.exists() ? String(secretSnap.data().password || "") : "";
+  const pAuth = getProvisionerAuth();
+
+  let user = null;
+  let finalPassword = requested || knownPassword || generateStudentPassword();
+  let created = false;
+  let changed = false;
+  try {
+    try {
+      const cred = await createUserWithEmailAndPassword(pAuth, email, finalPassword);
+      user = cred.user;
+      created = true;
+      changed = true;
+    } catch (err) {
+      if (err?.code !== "auth/email-already-in-use") throw err;
+      if (!knownPassword) {
+        throw new Error(
+          `A login already exists for ${cleanRoll} but its password is unknown. ` +
+          "Delete that user in Firebase Console > Authentication, then try again."
+        );
+      }
+      try {
+        const cred = await signInWithEmailAndPassword(pAuth, email, knownPassword);
+        user = cred.user;
+      } catch (signInErr) {
+        throw new Error(
+          `Could not update the login for ${cleanRoll} (${signInErr?.code || signInErr?.message}). ` +
+          "Delete that user in Firebase Console > Authentication, then try again."
+        );
+      }
+      if (requested && requested !== knownPassword) {
+        await updatePassword(user, requested);
+        changed = true;
+      }
+      finalPassword = requested || knownPassword;
+    }
+  } finally {
+    await signOut(pAuth).catch(() => {});
+  }
+
+  const accountRef = doc(db, "studentAccounts", user.uid);
+  const accountSnap = await getDoc(accountRef);
+  const keepMustChange = accountSnap.exists() ? accountSnap.data().mustChangePassword !== false : true;
+  await setDoc(accountRef, {
+    uid: user.uid,
+    studentId: id,
+    rollNo: cleanRoll,
+    name: cleanName,
+    nameLower: cleanName.toLowerCase(),
+    studentKey: studentKey(cleanRoll, cleanName),
+    email,
+    mustChangePassword: changed ? !!mustChangePassword : keepMustChange,
     updatedAt: serverTimestamp(),
-    createdAt: serverTimestamp(),
+    ...(accountSnap.exists() ? {} : { createdAt: serverTimestamp() }),
   }, { merge: true });
+  await setDoc(doc(db, "students", id), { authUid: user.uid }, { merge: true });
+  if (changed || !secretSnap.exists()) {
+    await setDoc(secretRef, {
+      studentId: id,
+      password: finalPassword,
+      lastChangedByRole: changedByRole,
+      lastChangedById: changedById || "",
+      updatedAt: serverTimestamp(),
+    }, { merge: true });
+  }
+  return { password: finalPassword, uid: user.uid, created, changed };
 }
 
-export async function verifyStudentPassword(password, authDoc) {
-  if (!authDoc?.passwordSalt || !authDoc?.passwordHash) return false;
-  const digest = await passwordHashWithSalt(password, authDoc.passwordSalt);
-  return digest === authDoc.passwordHash;
+/**
+ * One-time move of legacy `studentAuth` records (plain-text passwords) into Firebase Auth.
+ * Admin only. Safe to run again: finished students are removed from `studentAuth`.
+ */
+export async function migrateLegacyStudentAuth({ adminId = "", onProgress = () => {} } = {}) {
+  const snap = await getDocs(collection(db, "studentAuth"));
+  const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const result = { total: rows.length, migrated: 0, failed: [], stoppedEarly: false };
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const studentId = row.studentId || row.id;
+    onProgress({ index: i + 1, total: rows.length, studentId });
+    try {
+      const studentSnap = await getDoc(doc(db, "students", studentId));
+      const student = studentSnap.exists() ? studentSnap.data() : {};
+      const plain = String(row.passwordPlain || "").trim();
+      await provisionStudentAccount({
+        studentId,
+        rollNo: student.rollNo || row.rollNo,
+        name: student.name || row.studentName,
+        // Legacy passwords shorter than 6 characters can't be used by Firebase Auth; those get a new one.
+        password: plain.length >= 6 ? plain : generateStudentPassword(),
+        mustChangePassword: plain.length >= 6 ? row.mustChangePassword !== false : true,
+        changedByRole: "migration",
+        changedById: adminId,
+      });
+      await deleteDoc(doc(db, "studentAuth", row.id));
+      result.migrated += 1;
+    } catch (err) {
+      result.failed.push({ studentId, error: err?.message || String(err) });
+      if (err?.code === "auth/too-many-requests" || /too-many-requests|quota/i.test(String(err?.message))) {
+        result.stoppedEarly = true;
+        break;
+      }
+    }
+  }
+  return result;
 }
 
 export async function loginStaff(email, password) {
@@ -121,53 +244,70 @@ export async function logoutStaff() {
   await signOut(auth);
 }
 
-export async function loginStudentByRollName(rollNo, name, password) {
-  const roll = (rollNo || "").trim();
-  const cleanName = (name || "").trim();
-  const cleanPassword = String(password || "").trim();
-  if (!cleanPassword) throw new Error("Password is required.");
-  const studentQ = query(
-    collection(db, "students"),
-    where("rollNo", "==", roll),
-    where("nameLower", "==", cleanName.toLowerCase())
-  );
-  const snap = await getDocs(studentQ);
-  if (snap.empty) throw new Error("Student not found. Ask teacher to enroll you.");
-  const studentDoc = snap.docs[0];
-  const authDocRef = doc(db, "studentAuth", studentDoc.id);
-  const authSnap = await getDoc(authDocRef);
-  if (!authSnap.exists()) {
-    throw new Error("Password profile not found. Ask teacher/admin to reset your account.");
-  }
-  const authData = authSnap.data();
-  const ok = await verifyStudentPassword(cleanPassword, authData);
-  if (!ok) throw new Error("Invalid student password.");
-  const session = {
-    id: studentDoc.id,
-    rollNo: studentDoc.data().rollNo,
-    name: studentDoc.data().name,
-    key: studentKey(studentDoc.data().rollNo, studentDoc.data().name),
-    mustChangePassword: !!authData.mustChangePassword,
+function sessionFromAccount(uid, account) {
+  return {
+    uid,
+    id: account.studentId,
+    rollNo: account.rollNo,
+    name: account.name,
+    key: account.studentKey || studentKey(account.rollNo, account.name),
+    mustChangePassword: account.mustChangePassword !== false,
     loggedAt: Date.now(),
   };
+}
+
+export async function loginStudentByRollName(rollNo, name, password) {
+  const roll = String(rollNo || "").trim();
+  const cleanName = String(name || "").trim();
+  const cleanPassword = String(password || "").trim();
+  if (!cleanPassword) throw new Error("Password is required.");
+  let cred;
+  try {
+    cred = await signInWithEmailAndPassword(auth, studentEmail(studentIdFromRoll(roll)), cleanPassword);
+  } catch (err) {
+    if (["auth/invalid-credential", "auth/wrong-password", "auth/user-not-found", "auth/invalid-email"].includes(err?.code)) {
+      throw new Error("Invalid student password, or your login is not activated yet. Ask your teacher.");
+    }
+    throw err;
+  }
+  const accountSnap = await getDoc(doc(db, "studentAccounts", cred.user.uid));
+  if (!accountSnap.exists()) {
+    await signOut(auth);
+    throw new Error("Student profile not found. Ask your teacher to re-enroll you.");
+  }
+  const account = accountSnap.data();
+  if (cleanName && account.nameLower && account.nameLower !== cleanName.toLowerCase()) {
+    await signOut(auth);
+    throw new Error("Name and roll number do not match.");
+  }
+  const session = sessionFromAccount(cred.user.uid, account);
   setStudentSession(session);
   return session;
 }
 
 export async function changeStudentPassword(studentId, currentPassword, nextPassword) {
-  const authRef = doc(db, "studentAuth", studentId);
-  const authSnap = await getDoc(authRef);
-  if (!authSnap.exists()) throw new Error("Account password record not found.");
-  const authData = authSnap.data();
-  const valid = await verifyStudentPassword(currentPassword, authData);
-  if (!valid) throw new Error("Current password is incorrect.");
-  const payload = await createStudentPasswordPayload(nextPassword);
-  await updateDoc(authRef, {
-    ...payload,
-    mustChangePassword: false,
+  const user = auth.currentUser;
+  if (!user) throw new Error("Session expired. Please sign in again.");
+  const next = String(nextPassword || "").trim();
+  if (next.length < 6) throw new Error("Password must be at least 6 characters.");
+  try {
+    await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, String(currentPassword || "").trim()));
+  } catch (err) {
+    if (["auth/invalid-credential", "auth/wrong-password"].includes(err?.code)) {
+      throw new Error("Current password is incorrect.");
+    }
+    throw err;
+  }
+  await updatePassword(user, next);
+  // Keep the staff-only copy in sync so teachers/admins can still reset this login later.
+  await setDoc(doc(db, "studentSecrets", studentId), {
+    password: next,
     lastChangedByRole: "student",
     lastChangedById: studentId,
-    passwordChangedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+  await updateDoc(doc(db, "studentAccounts", user.uid), {
+    mustChangePassword: false,
     updatedAt: serverTimestamp(),
   });
   const currentSession = getStudentSession();
@@ -230,15 +370,25 @@ export function setStudentSession(value) {
   sessionStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(value));
 }
 
-export function requireStudentSession() {
-  const s = getStudentSession();
-  if (!s) {
+/** Waits for Firebase Auth, then returns the signed-in student's session (or redirects to login). */
+export async function requireStudentSession() {
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  let session = getStudentSession();
+  if (user && (!session || session.uid !== user.uid)) {
+    const accountSnap = await getDoc(doc(db, "studentAccounts", user.uid)).catch(() => null);
+    session = accountSnap?.exists() ? sessionFromAccount(user.uid, accountSnap.data()) : null;
+    if (session) setStudentSession(session);
+  }
+  if (!user || !session) {
+    sessionStorage.removeItem(STUDENT_SESSION_KEY);
     window.location.href = "./index.html";
     throw new Error("Student session missing");
   }
-  return s;
+  return session;
 }
 
-export function logoutStudent() {
+export async function logoutStudent() {
   sessionStorage.removeItem(STUDENT_SESSION_KEY);
+  await signOut(auth);
 }

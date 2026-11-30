@@ -1,4 +1,4 @@
-import { requireStaffRole, logoutStaff, generateStudentPassword, setStudentPasswordRecord } from "./auth.js";
+import { requireStaffRole, logoutStaff, generateStudentPassword, provisionStudentAccount, migrateLegacyStudentAuth } from "./auth.js";
 import { qs, fmtDate, escapeHtml } from "./utils.js";
 import {
   db,
@@ -29,7 +29,7 @@ async function loadAdmin() {
     window.location.href = "./index.html";
   });
 
-  const [teacherSnap, pendingSnap, classSnap, lectureSnap, evalSnap, evalAuditSnap, enrollSnap, studentAuthSnap] = await Promise.all([
+  const [teacherSnap, pendingSnap, classSnap, lectureSnap, evalSnap, evalAuditSnap, enrollSnap, legacyAuthSnap, secretSnap, accountSnap] = await Promise.all([
     getDocs(query(collection(db, "users"), where("role", "==", "teacher"))),
     getDocs(query(collection(db, "users"), where("role", "==", "pending_teacher"))),
     getDocs(collection(db, "classes")),
@@ -38,6 +38,8 @@ async function loadAdmin() {
     getDocs(collection(db, "evaluationAudits")),
     getDocs(collection(db, "enrollments")),
     getDocs(collection(db, "studentAuth")),
+    getDocs(collection(db, "studentSecrets")),
+    getDocs(collection(db, "studentAccounts")),
   ]);
 
   state.teachers = teacherSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -47,11 +49,12 @@ async function loadAdmin() {
   const evaluations = evalSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const evaluationAudits = evalAuditSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const enrollments = enrollSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  const studentAuth = studentAuthSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const secretByStudentId = new Map(secretSnap.docs.map((d) => [d.id, d.data()]));
+  const accountByStudentId = new Map(accountSnap.docs.map((d) => [d.data().studentId, d.data()]));
+  renderLegacyMigration(legacyAuthSnap.size);
   const auditByEvaluationId = new Map(evaluationAudits.map((a) => [a.id, a]));
   const classById = new Map(state.classes.map((c) => [c.id, c]));
   const teacherById = new Map(state.teachers.map((t) => [t.id, t]));
-  const authByStudentId = new Map(studentAuth.map((a) => [a.studentId || a.id, a]));
   const auditsByClassTeacher = new Map();
   evaluationAudits.forEach((a) => {
     const key = `${a.classId || ""}::${a.teacherId || ""}`;
@@ -143,17 +146,18 @@ async function loadAdmin() {
   state.studentAccounts = enrollments.map((en) => {
     const klass = classById.get(en.classId);
     const teacher = teacherById.get(en.teacherId);
-    const authRow = authByStudentId.get(en.studentId) || null;
+    const secret = secretByStudentId.get(en.studentId) || null;
+    const account = accountByStudentId.get(en.studentId) || null;
     return {
       enrollmentId: en.id,
       studentId: en.studentId,
       classId: en.classId,
       className: en.className || klass?.name || en.classId,
       teacherName: teacher?.name || en.teacherId || "-",
-      studentName: en.studentName || authRow?.studentName || "-",
-      rollNo: en.rollNo || authRow?.rollNo || "-",
-      passwordPlain: authRow?.passwordPlain || "-",
-      mustChangePassword: authRow?.mustChangePassword !== false,
+      studentName: en.studentName || account?.name || "-",
+      rollNo: en.rollNo || account?.rollNo || "-",
+      passwordPlain: account ? (secret?.password || "-") : "Not activated",
+      mustChangePassword: account?.mustChangePassword !== false,
     };
   }).sort((a, b) => `${a.className}_${a.studentName}`.localeCompare(`${b.className}_${b.studentName}`));
 
@@ -213,19 +217,68 @@ function wireStudentResetActions() {
         alert("Password must be at least 6 characters.");
         return;
       }
-      await setStudentPasswordRecord(row.studentId, {
-        rollNo: row.rollNo,
-        studentName: row.studentName,
-        password: nextPassword,
-        mustChangePassword: true,
-        changedByRole: "admin",
-        changedById: state.me.uid,
-      });
-      alert(`Password reset for ${row.studentName}. New password: ${nextPassword}`);
-      await loadAdmin();
+      btn.disabled = true;
+      try {
+        await provisionStudentAccount({
+          studentId: row.studentId,
+          rollNo: row.rollNo,
+          name: row.studentName,
+          password: nextPassword,
+          mustChangePassword: true,
+          changedByRole: "admin",
+          changedById: state.me.uid,
+        });
+        alert(`Password reset for ${row.studentName}. New password: ${nextPassword}`);
+        await loadAdmin();
+      } catch (err) {
+        alert(`Reset failed: ${err.message || err}`);
+      } finally {
+        btn.disabled = false;
+      }
     });
   });
 }
+
+function renderLegacyMigration(count) {
+  const panel = qs("#legacyMigrationPanel");
+  if (!panel) return;
+  panel.classList.toggle("hidden", count === 0);
+  qs("#legacyStudentAuthCount").textContent = String(count);
+}
+
+let migrationWired = false;
+function wireLegacyMigration() {
+  const btn = qs("#migrateStudentAuthBtn");
+  if (!btn || migrationWired) return;
+  migrationWired = true;
+  btn.addEventListener("click", async () => {
+    const msg = qs("#migrateStudentAuthMsg");
+    if (!confirm("Create Firebase Authentication logins for all students and delete the old password records?")) return;
+    btn.disabled = true;
+    try {
+      const result = await migrateLegacyStudentAuth({
+        adminId: state.me?.uid || "",
+        onProgress: ({ index, total, studentId }) => {
+          msg.textContent = `Migrating ${index}/${total}: ${studentId}...`;
+        },
+      });
+      const failedText = result.failed.length
+        ? ` ${result.failed.length} failed: ${result.failed.map((f) => `${f.studentId} (${f.error})`).join("; ")}`
+        : "";
+      const stopText = result.stoppedEarly
+        ? " Firebase rate limit reached; wait about an hour and click Migrate again to continue."
+        : "";
+      msg.textContent = `Migrated ${result.migrated} of ${result.total}.${failedText}${stopText}`;
+      await loadAdmin();
+    } catch (err) {
+      msg.textContent = `Migration failed: ${err.message || err}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+wireLegacyMigration();
 
 loadAdmin().catch((err) => {
   alert(err.message);

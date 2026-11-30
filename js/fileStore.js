@@ -1,4 +1,5 @@
 import {
+  auth,
   db,
   serverTimestamp,
   doc,
@@ -86,6 +87,8 @@ export async function uploadFileToFirestore(file, context = {}) {
 }
 
 export async function loadFilePayload(fileId) {
+  // File payloads need a signed-in user; wait for Firebase Auth to restore the session first.
+  await auth.authStateReady();
   const metaSnap = await getDoc(doc(db, "filePayloads", toDocSafeId(fileId)));
   if (!metaSnap.exists()) {
     throw new Error("File not found.");

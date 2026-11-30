@@ -1,14 +1,17 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // ---------- Identity helpers ----------
     function signedIn() {
       return request.auth != null;
     }
 
+    function userPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
     function role() {
-      return signedIn()
-        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
-        : null;
+      return signedIn() && exists(userPath()) ? get(userPath()).data.role : null;
     }
 
     function isAdmin() {
@@ -23,18 +26,52 @@ service cloud.firestore {
       return isAdmin() || isTeacher();
     }
 
+    // Students sign in with Firebase Auth; studentAccounts/{uid} links the login to the student.
+    function studentPath() {
+      return /databases/$(database)/documents/studentAccounts/$(request.auth.uid);
+    }
+
+    function isStudent() {
+      return signedIn() && exists(studentPath());
+    }
+
+    function me() {
+      return get(studentPath()).data;
+    }
+
+    function isMyKey(key) {
+      return isStudent() && key == me().studentKey;
+    }
+
+    // Same transform as keyForDoc() in js/student.js.
+    function myDocKey() {
+      return me().studentKey.replace('[^a-zA-Z0-9_-]', '_');
+    }
+
+    function ownsTeacherDoc() {
+      return isTeacher() && resource.data.teacherId == request.auth.uid;
+    }
+
+    function setsOwnTeacherId() {
+      return isTeacher() && request.resource.data.teacherId == request.auth.uid;
+    }
+
+    function docPath(collectionName, id) {
+      return /databases/$(database)/documents/$(collectionName)/$(id);
+    }
+
     function teacherOwnsAssignment(assignmentId) {
       return assignmentId is string
-        && exists(/databases/$(database)/documents/assignments/$(assignmentId))
-        && get(/databases/$(database)/documents/assignments/$(assignmentId)).data.teacherId == request.auth.uid;
+        && exists(docPath("assignments", assignmentId))
+        && get(docPath("assignments", assignmentId)).data.teacherId == request.auth.uid;
     }
 
     function teacherOwnsPayloadModule(fileId, moduleName) {
       return isTeacher()
-        && exists(/databases/$(database)/documents/filePayloads/$(fileId))
-        && get(/databases/$(database)/documents/filePayloads/$(fileId)).data.context is map
-        && get(/databases/$(database)/documents/filePayloads/$(fileId)).data.context.module == moduleName
-        && get(/databases/$(database)/documents/filePayloads/$(fileId)).data.context.teacherId == request.auth.uid;
+        && exists(docPath("filePayloads", fileId))
+        && get(docPath("filePayloads", fileId)).data.context is map
+        && get(docPath("filePayloads", fileId)).data.context.module == moduleName
+        && get(docPath("filePayloads", fileId)).data.context.teacherId == request.auth.uid;
     }
 
     function teacherOwnsLectureFile(fileId) {
@@ -45,10 +82,12 @@ service cloud.firestore {
       return teacherOwnsPayloadModule(fileId, "helpingMaterial");
     }
 
+    // Admin can do everything (rules are OR-ed with the specific matches below).
     match /{document=**} {
       allow read, write: if isAdmin();
     }
 
+    // ---------- Accounts ----------
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isStaff());
       allow create: if signedIn()
@@ -59,70 +98,92 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    match /studentAccounts/{uid} {
+      allow read: if (signedIn() && request.auth.uid == uid) || isStaff();
+      allow create: if isStaff();
+      allow update: if isStaff()
+        || (
+          signedIn()
+          && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["mustChangePassword", "updatedAt"])
+          && request.resource.data.mustChangePassword == false
+        );
+      // delete: admin only (catch-all)
+    }
+
+    // Staff-only copy of each student's current password so teachers/admins can reset logins.
+    match /studentSecrets/{studentId} {
+      allow read, write: if isStaff();
+      allow update: if isStudent()
+        && me().studentId == studentId
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(["password", "lastChangedByRole", "lastChangedById", "updatedAt"]);
+    }
+
+    // Legacy plain-text password records: admin only (catch-all), until migrated and deleted.
+    // match /studentAuth/{studentId} — no public access.
+
     match /students/{studentId} {
-      allow read: if true;
+      allow read: if isStaff() || (isStudent() && me().studentId == studentId);
       allow write: if isStaff();
     }
 
-    match /studentAuth/{studentId} {
-      allow read: if true;
-      allow create, update: if request.resource.data.studentId == studentId
-        && request.resource.data.rollNo is string
-        && request.resource.data.studentName is string
-        && request.resource.data.passwordSalt is string
-        && request.resource.data.passwordHash is string
-        && request.resource.data.passwordPlain is string
-        && request.resource.data.mustChangePassword is bool;
-      allow delete: if isAdmin();
-    }
-
+    // ---------- Public data needed by the login page / certificate verification ----------
     match /classes/{classId} {
       allow read: if true;
-      allow create, update: if isTeacher() && request.resource.data.teacherId == request.auth.uid;
-      allow delete: if isTeacher() && resource.data.teacherId == request.auth.uid;
+      allow create, update: if setsOwnTeacherId();
+      allow delete: if ownsTeacherDoc();
     }
 
     match /enrollments/{enrollmentId} {
-      allow read: if true;
-      allow create, update: if isTeacher() && request.resource.data.teacherId == request.auth.uid;
-      allow delete: if isTeacher() && resource.data.teacherId == request.auth.uid;
+      allow read: if true; // login picker lists the students of a class
+      allow create, update: if setsOwnTeacherId();
+      allow delete: if ownsTeacherDoc();
     }
 
+    // ---------- Course content (signed-in users only) ----------
     match /lectures/{lectureId} {
-      allow read: if true;
-      allow create, update: if isTeacher() && request.resource.data.teacherId == request.auth.uid;
-      allow delete: if isTeacher() && resource.data.teacherId == request.auth.uid;
+      allow read: if signedIn();
+      allow create, update: if setsOwnTeacherId();
+      allow delete: if ownsTeacherDoc();
     }
 
     match /helpingMaterials/{materialId} {
-      allow read: if true;
-      allow create, update: if isTeacher()
-        && request.resource.data.teacherId == request.auth.uid
+      allow read: if signedIn();
+      allow create, update: if setsOwnTeacherId()
         && request.resource.data.classId is string
         && request.resource.data.title is string
         && request.resource.data.files is list;
-      allow delete: if isTeacher() && resource.data.teacherId == request.auth.uid;
+      allow delete: if ownsTeacherDoc();
     }
 
     match /quizzes/{quizId} {
-      allow read: if true;
-      allow create, update: if isTeacher() && request.resource.data.teacherId == request.auth.uid;
-      allow delete: if isTeacher() && resource.data.teacherId == request.auth.uid;
+      allow read: if signedIn();
+      allow create, update: if setsOwnTeacherId();
+      allow delete: if ownsTeacherDoc();
     }
 
     match /quizDrafts/{draftId} {
-      allow read: if isTeacher() && resource.data.teacherId == request.auth.uid;
-      allow create, update: if isTeacher() && request.resource.data.teacherId == request.auth.uid;
-      allow delete: if isTeacher() && resource.data.teacherId == request.auth.uid;
+      allow read: if ownsTeacherDoc();
+      allow create, update: if setsOwnTeacherId();
+      allow delete: if ownsTeacherDoc();
     }
 
+    match /assignments/{assignmentId} {
+      allow read: if signedIn();
+      allow create, update: if setsOwnTeacherId();
+      allow delete: if ownsTeacherDoc();
+    }
+
+    // ---------- Student work ----------
     match /quizAttempts/{attemptId} {
-      allow read: if true;
-      allow create: if request.resource.data.studentKey is string
+      allow read: if ownsTeacherDoc() || isMyKey(resource.data.studentKey);
+      allow create: if isMyKey(request.resource.data.studentKey)
         && request.resource.data.quizId is string
-        && request.resource.data.answers is list;
-      allow update: if isTeacher()
-        && resource.data.teacherId == request.auth.uid
+        && request.resource.data.answers is list
+        && exists(docPath("quizzes", request.resource.data.quizId))
+        && get(docPath("quizzes", request.resource.data.quizId)).data.teacherId == request.resource.data.teacherId;
+      allow update: if ownsTeacherDoc()
         && (
           (request.resource.data.teacherId == resource.data.teacherId && request.resource.data.locked == resource.data.locked)
           || (request.resource.data.locked is bool && request.resource.data.unlockedBy is string)
@@ -132,105 +193,100 @@ service cloud.firestore {
 
     match /quizAnalytics/{quizId} {
       allow read: if isStaff();
-      allow write: if true;
-    }
-
-    match /assignments/{assignmentId} {
-      allow read: if true;
-      allow create, update: if isTeacher() && request.resource.data.teacherId == request.auth.uid;
-      allow delete: if isTeacher() && resource.data.teacherId == request.auth.uid;
+      allow write: if isStudent() || isStaff();
     }
 
     match /assignmentSubmissions/{submissionId} {
-      allow read: if true;
-      allow create: if request.resource.data.studentKey is string
+      allow read: if ownsTeacherDoc() || isMyKey(resource.data.studentKey);
+      allow create: if isMyKey(request.resource.data.studentKey)
         && request.resource.data.assignmentId is string
-        && (
-          (request.resource.data.fileUrl is string)
-          || (request.resource.data.fileId is string)
-        );
-      allow update: if isTeacher()
+        && ((request.resource.data.fileUrl is string) || (request.resource.data.fileId is string))
+        && exists(docPath("assignments", request.resource.data.assignmentId))
+        && get(docPath("assignments", request.resource.data.assignmentId)).data.teacherId == request.resource.data.teacherId;
+      allow update: if ownsTeacherDoc()
         || (
-          request.resource.data.studentKey == resource.data.studentKey
+          isMyKey(resource.data.studentKey)
+          && request.resource.data.studentKey == resource.data.studentKey
           && request.resource.data.assignmentId == resource.data.assignmentId
           && request.resource.data.classId == resource.data.classId
-          && (
-            (request.resource.data.fileUrl is string)
-            || (request.resource.data.fileId is string)
-          )
+          && request.resource.data.teacherId == resource.data.teacherId
+          && ((request.resource.data.fileUrl is string) || (request.resource.data.fileId is string))
         );
-      allow delete: if isTeacher() && resource.data.teacherId == request.auth.uid;
+      allow delete: if ownsTeacherDoc();
     }
 
     match /discussionThreads/{threadId} {
-      allow read: if true;
+      allow read: if signedIn();
       allow create: if request.resource.data.classId is string
         && request.resource.data.title is string
-        && request.resource.data.body is string;
-      allow update, delete: if isTeacher() || isAdmin();
+        && request.resource.data.body is string
+        && (isStaff() || isMyKey(request.resource.data.studentKey));
+      allow update, delete: if isStaff();
     }
 
     match /discussionReplies/{replyId} {
-      allow read: if true;
+      allow read: if signedIn();
       allow create: if request.resource.data.threadId is string
-        && request.resource.data.body is string;
-      allow update, delete: if isTeacher() || isAdmin();
+        && request.resource.data.body is string
+        && (isStaff() || isMyKey(request.resource.data.studentKey));
+      allow update, delete: if isStaff();
     }
 
     match /evaluations/{evaluationId} {
-      allow read: if isStaff();
-      allow create: if request.resource.data.classId is string
+      allow read: if ownsTeacherDoc();
+      // One evaluation per student per class; the doc id ties it to the signed-in student even when anonymous.
+      allow create: if isStudent()
+        && request.resource.data.classId is string
+        && evaluationId == request.resource.data.classId + "_" + myDocKey()
         && request.resource.data.teacherId is string
         && request.resource.data.questionScores is map
         && request.resource.data.anonymous is bool
         && (
           request.resource.data.anonymous == true
-          || (
-            request.resource.data.studentKey is string
-            && request.resource.data.studentName is string
-            && request.resource.data.studentRollNo is string
-          )
+          || isMyKey(request.resource.data.studentKey)
         );
       allow update: if false;
-      allow delete: if isAdmin()
-        || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow delete: if ownsTeacherDoc();
     }
 
     match /evaluationAudits/{evaluationId} {
-      allow read: if isAdmin();
-      allow create: if request.resource.data.classId is string
+      // read: admin only (catch-all)
+      allow create: if isMyKey(request.resource.data.studentKey)
+        && request.resource.data.classId is string
         && request.resource.data.teacherId is string
         && request.resource.data.evaluationId == evaluationId
-        && request.resource.data.studentKey is string
+        && evaluationId == request.resource.data.classId + "_" + myDocKey()
         && request.resource.data.studentName is string
         && request.resource.data.studentRollNo is string;
       allow update: if false;
-      allow delete: if isAdmin()
-        || (isTeacher() && resource.data.teacherId == request.auth.uid);
+      allow delete: if ownsTeacherDoc();
     }
 
     match /evaluationStats/{classId} {
       allow read: if isStaff();
-      allow write: if true;
+      allow write: if isStudent() || isStaff();
     }
 
     match /studentProgress/{progressId} {
-      allow read: if true;
-      allow write: if true;
+      allow read: if isStaff()
+        || (isStudent() && progressId.matches(".+_" + myDocKey()));
+      allow write: if isMyKey(request.resource.data.studentKey)
+        && progressId == request.resource.data.classId + "_" + myDocKey();
     }
 
     match /certificates/{certificateId} {
-      allow read: if true;
-      allow create, update: if true;
+      allow read: if true; // public certificate verification page
+      allow create, update: if isMyKey(request.resource.data.studentKey)
+        && certificateId == request.resource.data.classId + "_" + myDocKey();
       allow delete: if false;
     }
 
+    // ---------- Uploaded file fallback (chunked base64 in Firestore) ----------
     match /filePayloads/{fileId} {
-      allow read: if true;
-      allow create: if true;
+      allow read: if signedIn();
+      allow create: if isStaff() || isStudent();
       allow update: if false;
-      allow delete: if isAdmin()
-        || teacherOwnsLectureFile(fileId)
+      allow delete: if teacherOwnsLectureFile(fileId)
         || teacherOwnsHelpingFile(fileId)
         || (
           isTeacher()
@@ -240,17 +296,16 @@ service cloud.firestore {
         );
 
       match /chunks/{chunkId} {
-        allow read: if true;
-        allow create: if true;
+        allow read: if signedIn();
+        allow create: if isStaff() || isStudent();
         allow update: if false;
-        allow delete: if isAdmin()
-          || teacherOwnsLectureFile(fileId)
+        allow delete: if teacherOwnsLectureFile(fileId)
           || teacherOwnsHelpingFile(fileId)
           || (
             isTeacher()
-            && get(/databases/$(database)/documents/filePayloads/$(fileId)).data.context is map
-            && get(/databases/$(database)/documents/filePayloads/$(fileId)).data.context.assignmentId is string
-            && teacherOwnsAssignment(get(/databases/$(database)/documents/filePayloads/$(fileId)).data.context.assignmentId)
+            && get(docPath("filePayloads", fileId)).data.context is map
+            && get(docPath("filePayloads", fileId)).data.context.assignmentId is string
+            && teacherOwnsAssignment(get(docPath("filePayloads", fileId)).data.context.assignmentId)
           );
       }
     }

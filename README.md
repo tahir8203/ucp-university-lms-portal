@@ -4,7 +4,7 @@ Fully working LMS using:
 - HTML
 - CSS
 - Vanilla JavaScript (ES modules)
-- Firebase Authentication (Admin/Teacher)
+- Firebase Authentication (Admin/Teacher/Student)
 - Firestore
 - Firebase Storage
 
@@ -48,6 +48,24 @@ No backend server and no frameworks.
    - Storage: use `storage.rules`
 4. Host the app (Firebase Hosting recommended).  
    Do not run from `file://`; use hosting URL.
+
+## Student Login Security (Nov 2026 update)
+
+Students now sign in with Firebase Authentication instead of a password hash stored in a public Firestore collection.
+
+- Each student gets a Firebase Auth login with a generated email: `<roll-number>@students.quiz-lms-d8f96.firebaseapp.com`. Students still log in from the portal by picking their name and entering their password.
+- `studentAccounts/{uid}` links a login to the student (roll number, name, `studentKey`). Only the student and staff can read it.
+- `studentSecrets/{studentId}` keeps the current password so teachers and admins can show or reset it. Only staff can read it.
+- The old `studentAuth` collection is admin-only. Its plain-text passwords are deleted by the migration below.
+
+### Rollout steps (in this order)
+
+1. Deploy the rules: `firebase deploy --only firestore:rules,storage --project quiz-lms-d8f96`
+2. Deploy the website (push to GitHub so Vercel rebuilds).
+3. Sign in as **admin**, open **Student Login Accounts**, and click **Migrate student logins**. Students keep their current passwords. If Firebase reports a rate limit, wait about an hour and click it again; it continues where it stopped.
+4. Check that `studentAuth` is empty in the Firebase console.
+
+Students can't sign in between step 1 and the end of step 3, so do all three together.
 
 ## Seed Data (Required)
 
