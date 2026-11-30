@@ -13,43 +13,66 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet" />
   <link rel="stylesheet" href="./css/styles.css" />
+  <link rel="stylesheet" href="./css/theme.css?v=20261130-1" />
 </head>
-<body class="app-dashboard app-teacher">
-  <header class="topbar">
-    <h1>Teacher Dashboard</h1>
-    <div>
-      <span id="whoami"></span>
-      <button id="logoutBtn" type="button">Logout</button>
+<body class="app-dashboard has-shell app-teacher">
+<div class="app-shell">
+  <aside class="sidebar" id="appSidebar" aria-label="Main navigation">
+    <div class="sidebar-brand">
+      <img src="./assets/ucp-logo.png" alt="" class="sidebar-logo" />
+      <div>
+        <strong>University LMS</strong>
+        <span>Teacher Dashboard</span>
+      </div>
+      <button class="sidebar-close" type="button" data-sidebar-close aria-label="Close menu"><i class="bi bi-x-lg"></i></button>
     </div>
-  </header>
-
-  <main class="container dashboard-tabs-shell">
-    <section class="card tabs-nav-card">
-      <ul class="nav nav-pills portal-tabs" id="teacherPortalTabs" role="tablist">
+    <nav class="sidebar-scroll">
+      <ul class="nav flex-column portal-tabs sidebar-nav" id="teacherPortalTabs" role="tablist">
+        <li class="sidebar-group" role="presentation">Teaching</li>
         <li class="nav-item" role="presentation">
-          <button class="nav-link active" id="teacher-classes-tab" data-bs-toggle="tab" data-bs-target="#teacher-classes-pane" type="button" role="tab" aria-controls="teacher-classes-pane" aria-selected="true">Classes & Enrollment</button>
+          <button class="nav-link active" id="teacher-classes-tab" data-bs-toggle="tab" data-bs-target="#teacher-classes-pane" type="button" role="tab" aria-controls="teacher-classes-pane" aria-selected="true"><i class="bi bi-people" aria-hidden="true"></i><span>Classes & Enrollment</span></button>
         </li>
         <li class="nav-item" role="presentation">
-          <button class="nav-link" id="teacher-lectures-tab" data-bs-toggle="tab" data-bs-target="#teacher-lectures-pane" type="button" role="tab" aria-controls="teacher-lectures-pane" aria-selected="false">Lectures Delivered</button>
+          <button class="nav-link" id="teacher-lectures-tab" data-bs-toggle="tab" data-bs-target="#teacher-lectures-pane" type="button" role="tab" aria-controls="teacher-lectures-pane" aria-selected="false"><i class="bi bi-play-btn" aria-hidden="true"></i><span>Lectures Delivered</span></button>
         </li>
         <li class="nav-item" role="presentation">
-          <button class="nav-link" id="teacher-helping-tab" data-bs-toggle="tab" data-bs-target="#teacher-helping-pane" type="button" role="tab" aria-controls="teacher-helping-pane" aria-selected="false">Helping Material</button>
+          <button class="nav-link" id="teacher-helping-tab" data-bs-toggle="tab" data-bs-target="#teacher-helping-pane" type="button" role="tab" aria-controls="teacher-helping-pane" aria-selected="false"><i class="bi bi-folder2-open" aria-hidden="true"></i><span>Helping Material</span></button>
+        </li>
+        <li class="sidebar-group" role="presentation">Assessment</li>
+        <li class="nav-item" role="presentation">
+          <button class="nav-link" id="teacher-quizzes-tab" data-bs-toggle="tab" data-bs-target="#teacher-quizzes-pane" type="button" role="tab" aria-controls="teacher-quizzes-pane" aria-selected="false"><i class="bi bi-patch-question" aria-hidden="true"></i><span>Quizzes & Analytics</span></button>
         </li>
         <li class="nav-item" role="presentation">
-          <button class="nav-link" id="teacher-quizzes-tab" data-bs-toggle="tab" data-bs-target="#teacher-quizzes-pane" type="button" role="tab" aria-controls="teacher-quizzes-pane" aria-selected="false">Quizzes & Analytics</button>
+          <button class="nav-link" id="teacher-assignments-tab" data-bs-toggle="tab" data-bs-target="#teacher-assignments-pane" type="button" role="tab" aria-controls="teacher-assignments-pane" aria-selected="false"><i class="bi bi-journal-check" aria-hidden="true"></i><span>Assignments</span></button>
+        </li>
+        <li class="sidebar-group" role="presentation">Feedback</li>
+        <li class="nav-item" role="presentation">
+          <button class="nav-link" id="teacher-evaluation-tab" data-bs-toggle="tab" data-bs-target="#teacher-evaluation-pane" type="button" role="tab" aria-controls="teacher-evaluation-pane" aria-selected="false"><i class="bi bi-star-half" aria-hidden="true"></i><span>Teacher Evaluation</span></button>
         </li>
         <li class="nav-item" role="presentation">
-          <button class="nav-link" id="teacher-assignments-tab" data-bs-toggle="tab" data-bs-target="#teacher-assignments-pane" type="button" role="tab" aria-controls="teacher-assignments-pane" aria-selected="false">Assignments</button>
-        </li>
-        <li class="nav-item" role="presentation">
-          <button class="nav-link" id="teacher-evaluation-tab" data-bs-toggle="tab" data-bs-target="#teacher-evaluation-pane" type="button" role="tab" aria-controls="teacher-evaluation-pane" aria-selected="false">Teacher Evaluation</button>
-        </li>
-        <li class="nav-item" role="presentation">
-          <button class="nav-link" id="teacher-announcements-tab" data-bs-toggle="tab" data-bs-target="#teacher-announcements-pane" type="button" role="tab" aria-controls="teacher-announcements-pane" aria-selected="false">Discussion Announcements</button>
+          <button class="nav-link" id="teacher-announcements-tab" data-bs-toggle="tab" data-bs-target="#teacher-announcements-pane" type="button" role="tab" aria-controls="teacher-announcements-pane" aria-selected="false"><i class="bi bi-megaphone" aria-hidden="true"></i><span>Discussion Announcements</span></button>
         </li>
       </ul>
-    </section>
+    </nav>
+  </aside>
+  <div class="sidebar-backdrop" data-sidebar-close></div>
+  <div class="app-main">
+    <header class="topbar">
+      <button class="sidebar-toggle" type="button" data-sidebar-open aria-label="Open menu" aria-controls="appSidebar"><i class="bi bi-list"></i></button>
+      <div class="topbar-title">
+        <span class="topbar-eyebrow">Teacher Dashboard</span>
+        <h1 id="pageTitle">Classes & Enrollment</h1>
+      </div>
+      <div class="topbar-user">
+        <span class="avatar" id="userAvatar" aria-hidden="true"></span>
+        <span id="whoami"></span>
+        <button id="logoutBtn" type="button" class="btn-ghost"><i class="bi bi-box-arrow-right" aria-hidden="true"></i><span>Logout</span></button>
+      </div>
+    </header>
+
+  <main class="container dashboard-tabs-shell">
 
     <section class="tab-content portal-tab-content" id="teacherPortalTabsContent">
       <div class="tab-pane fade show active" id="teacher-classes-pane" role="tabpanel" aria-labelledby="teacher-classes-tab" tabindex="0">
@@ -322,8 +345,11 @@
     <img class="app-footer-photo" src="./assets/Founder.png" alt="Muhammad Tahir Mehmood" />
     <p>Developed by <strong>Muhammad Tahir Mehmood</strong> (MPhil Computer Science) &mdash; Principal, Govt. School Okara | Visiting Lecturer, Punjab College Okara</p>
   </footer>
+  </div>
+</div>
 
   <script type="module" src="./js/teacher.js?v=20261130-1"></script>
+  <script src="./js/shell.js?v=20261130-1" defer></script>
   <script src="./js/pwa.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
 </body>

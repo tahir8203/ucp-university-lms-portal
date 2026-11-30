@@ -74,10 +74,110 @@ function fillSelectors() {
   qs("#certificateClassId").innerHTML = classOptions(false);
 }
 
+const COURSE_COLORS = ["#1d4ed8", "#0f766e", "#7c3aed", "#b45309", "#be185d", "#0369a1", "#4d7c0f", "#9333ea"];
+
+function courseColor(id) {
+  let h = 0;
+  for (const ch of String(id || "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return COURSE_COLORS[h % COURSE_COLORS.length];
+}
+
+function toDate(value) {
+  if (!value) return null;
+  const d = typeof value === "string" ? new Date(value) : value?.toDate?.() ?? new Date(value);
+  return Number.isNaN(d?.getTime?.()) ? null : d;
+}
+
+function classWork(classId) {
+  const subIds = new Set(state.submissions.map((s) => s.assignmentId));
+  const attempted = new Set(state.quizAttempts.map((a) => a.quizId));
+  const assignments = state.assignments.filter((a) => a.classId === classId);
+  const quizzes = state.quizzes.filter((q) => q.classId === classId && q.status === "published");
+  const done = assignments.filter((a) => subIds.has(a.id)).length + quizzes.filter((q) => attempted.has(q.id)).length;
+  const total = assignments.length + quizzes.length;
+  return { done, total, percent: total ? Math.round((done / total) * 100) : 0 };
+}
+
+function openSection(tabId, filterId, classId) {
+  const filter = filterId ? qs(filterId) : null;
+  if (filter && classId) {
+    filter.value = classId;
+    filter.dispatchEvent(new Event("change"));
+  }
+  qs(tabId)?.click();
+}
+
 function renderMyClasses() {
-  qs("#myClassesList").innerHTML = state.classes
-    .map((c) => `<article class="item"><h4>${escapeHtml(c.name)}</h4><p class="meta">${escapeHtml(c.subject || "No subject")} | ${escapeHtml(c.semester)}</p></article>`)
-    .join("") || "<p>No enrolled classes.</p>";
+  const root = qs("#myClassesList");
+  if (!root) return;
+  if (!state.classes.length) {
+    root.innerHTML = `<div class="empty-state"><i class="bi bi-journal-x" aria-hidden="true"></i>
+      <h3>No classes yet</h3><p>Ask your teacher to enroll you in a class.</p></div>`;
+    return;
+  }
+  const subIds = new Set(state.submissions.map((s) => s.assignmentId));
+  const attempted = new Set(state.quizAttempts.map((a) => a.quizId));
+  const pendingAssignments = state.assignments.filter((a) => !subIds.has(a.id));
+  const openQuizzes = state.quizzes.filter((q) => q.status === "published" && !attempted.has(q.id));
+  const now = Date.now();
+  const upcoming = pendingAssignments
+    .map((a) => ({ ...a, due: toDate(a.deadline) }))
+    .filter((a) => !a.due || a.due.getTime() >= now - 86400000)
+    .sort((a, b) => (a.due?.getTime() ?? Infinity) - (b.due?.getTime() ?? Infinity))
+    .slice(0, 5);
+
+  const stats = [
+    { icon: "bi-collection", label: "Enrolled classes", value: state.classes.length },
+    { icon: "bi-journal-arrow-up", label: "Assignments due", value: pendingAssignments.length },
+    { icon: "bi-patch-question", label: "Quizzes to take", value: openQuizzes.length },
+    { icon: "bi-trophy", label: "Points earned", value: state.points ?? "-" },
+  ];
+
+  const cards = state.classes.map((c) => {
+    const work = classWork(c.id);
+    const initials = String(c.name || "?").replace(/[^A-Za-z0-9 ]/g, " ").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
+    return `<article class="course-card">
+      <div class="course-cover" style="--course:${courseColor(c.id)}"><span>${escapeHtml(initials || "C")}</span></div>
+      <div class="course-body">
+        <h3>${escapeHtml(c.name)}</h3>
+        <p class="meta">${escapeHtml(c.subject || "No subject")} &middot; ${escapeHtml(c.semester || "-")}${c.teacherName ? ` &middot; ${escapeHtml(c.teacherName)}` : ""}</p>
+        <div class="progress-row" aria-label="Course progress ${work.percent}%">
+          <div class="progress-track"><div class="progress-fill" style="width:${work.percent}%"></div></div>
+          <span>${work.total ? `${work.done}/${work.total} done` : "No work yet"}</span>
+        </div>
+        <div class="course-actions">
+          <button type="button" class="btn-soft" data-open-lectures="${escapeHtml(c.id)}"><i class="bi bi-play-btn" aria-hidden="true"></i> Lectures</button>
+          <button type="button" class="btn-soft" data-open-assignments="${escapeHtml(c.id)}"><i class="bi bi-journal-arrow-up" aria-hidden="true"></i> Assignments</button>
+        </div>
+      </div>
+    </article>`;
+  }).join("");
+
+  const deadlines = upcoming.map((a) => {
+    const className = state.classes.find((c) => c.id === a.classId)?.name || "";
+    const days = a.due ? Math.ceil((a.due.getTime() - now) / 86400000) : null;
+    const pill = days == null ? "" : days < 0 ? '<span class="pill pill-danger">Overdue</span>'
+      : days <= 2 ? `<span class="pill pill-warn">${days === 0 ? "Today" : `${days}d left`}</span>`
+      : `<span class="pill">${days}d left</span>`;
+    return `<li><button type="button" data-open-assignments="${escapeHtml(a.classId)}">
+      <span class="deadline-text"><strong>${escapeHtml(a.title || "Assignment")}</strong><span class="meta">${escapeHtml(className)} &middot; ${a.due ? fmtDate(a.due) : "No deadline"}</span></span>${pill}
+    </button></li>`;
+  }).join("");
+
+  root.innerHTML = `
+    <div class="stat-grid">${stats.map((s) => `<div class="stat-tile"><i class="bi ${s.icon}" aria-hidden="true"></i>
+      <div><span class="stat-value">${escapeHtml(String(s.value))}</span><span class="stat-label">${s.label}</span></div></div>`).join("")}</div>
+    <div class="dashboard-split">
+      <section><h3 class="section-heading">My courses</h3><div class="course-grid">${cards}</div></section>
+      <aside class="panel-card"><h3 class="section-heading">Upcoming deadlines</h3>
+        ${deadlines ? `<ul class="deadline-list">${deadlines}</ul>` : '<p class="meta">Nothing due. You are all caught up.</p>'}
+      </aside>
+    </div>`;
+
+  root.querySelectorAll("[data-open-lectures]").forEach((b) => b.addEventListener("click", () =>
+    openSection("#student-lectures-tab", "#lectureClassFilter", b.dataset.openLectures)));
+  root.querySelectorAll("[data-open-assignments]").forEach((b) => b.addEventListener("click", () =>
+    openSection("#student-assignments-tab", "#assignmentClassFilter", b.dataset.openAssignments)));
 }
 
 async function loadLectures() {
@@ -571,6 +671,7 @@ async function loadQuizzesAndAttempts() {
   state.quizzes = quizzes.filter((q) => q.status !== "archived");
   state.quizAttempts = attempts;
   renderQuizzesList();
+  renderMyClasses();
 }
 
 async function loadAssignments() {
@@ -586,6 +687,7 @@ async function loadAssignments() {
   state.assignments = assignments.sort((a, b) => (a.assignmentNumber || 0) - (b.assignmentNumber || 0));
   state.submissions = submissions;
   renderAssignments();
+  renderMyClasses();
 }
 
 function renderAssignments() {
@@ -917,7 +1019,13 @@ async function loadGamification() {
     points += Number(p.points || 0);
     (p.badges || []).forEach((b) => badges.add(b));
   }
-  qs("#gamificationView").innerHTML = `<p><strong>Points:</strong> ${points}</p><p><strong>Badges:</strong> ${Array.from(badges).join(", ") || "None"}</p>`;
+  state.points = points;
+  qs("#gamificationView").innerHTML = `<div class="stat-grid compact">
+    <div class="stat-tile"><i class="bi bi-trophy" aria-hidden="true"></i><div><span class="stat-value">${points}</span><span class="stat-label">Points</span></div></div>
+    <div class="stat-tile"><i class="bi bi-award" aria-hidden="true"></i><div><span class="stat-value">${badges.size}</span><span class="stat-label">Badges</span></div></div>
+  </div>
+  <div class="badge-row">${Array.from(badges).map((b) => `<span class="pill pill-accent"><i class="bi bi-patch-check" aria-hidden="true"></i> ${escapeHtml(b)}</span>`).join("") || '<p class="meta">No badges yet. Submit quizzes and assignments to earn them.</p>'}</div>`;
+  renderMyClasses();
 }
 
 function wirePasswordChange() {

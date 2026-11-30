@@ -1,4 +1,4 @@
-const CACHE_NAME = "university-lms-v12";
+const CACHE_NAME = "university-lms-v13";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -20,6 +20,8 @@ const APP_SHELL = [
   "./js/fileStore.js",
   "./js/file-viewer.js",
   "./js/pwa.js",
+  "./js/shell.js?v=20261130-1",
+  "./css/theme.css?v=20261130-1",
   "./assets/icon.svg",
   "./assets/ucp-logo.png",
   "./assets/Founder.png"
