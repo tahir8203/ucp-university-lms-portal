@@ -840,3 +840,8 @@ form button[type="submit"]:hover,
 .table-wrap td button { width: auto; white-space: nowrap; padding: 6px 14px; }
 .table-wrap td input { min-width: 200px; }
 .table-wrap td code { white-space: nowrap; }
+
+/* Wide tables scroll inside their card instead of widening the whole page. */
+.has-shell .dashboard-tabs-shell,
+.has-shell .portal-tab-content { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.has-shell .tab-pane, .has-shell .card { min-width: 0; }

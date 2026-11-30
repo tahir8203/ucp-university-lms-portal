@@ -57,13 +57,15 @@ export function studentEmail(studentId) {
 
 // A second Firebase app instance lets staff create / update student logins
 // without signing the teacher or admin out of the main app.
-let provisionerAuth = null;
-function getProvisionerAuth() {
-  if (provisionerAuth) return provisionerAuth;
-  const existing = getApps().find((a) => a.name === "student-provisioner");
-  const app = existing || initializeApp(firebaseConfig, "student-provisioner");
-  provisionerAuth = initializeAuth(app, { persistence: inMemoryPersistence });
-  return provisionerAuth;
+const provisionerAuths = new Map();
+function getProvisionerAuth(slot = 0) {
+  if (provisionerAuths.has(slot)) return provisionerAuths.get(slot);
+  const name = `student-provisioner-${slot}`;
+  const existing = getApps().find((a) => a.name === name);
+  const app = existing || initializeApp(firebaseConfig, name);
+  const pAuth = initializeAuth(app, { persistence: inMemoryPersistence });
+  provisionerAuths.set(slot, pAuth);
+  return pAuth;
 }
 
 /**
@@ -81,7 +83,7 @@ export async function provisionStudentAccount({
   mustChangePassword = true,
   changedByRole = "teacher",
   changedById = "",
-}) {
+}, { slot = 0 } = {}) {
   const id = String(studentId || "").trim();
   const cleanRoll = String(rollNo || "").trim();
   const cleanName = String(name || "").trim();
@@ -93,7 +95,7 @@ export async function provisionStudentAccount({
   const secretRef = doc(db, "studentSecrets", id);
   const secretSnap = await getDoc(secretRef);
   const knownPassword = secretSnap.exists() ? String(secretSnap.data().password || "") : "";
-  const pAuth = getProvisionerAuth();
+  const pAuth = getProvisionerAuth(slot);
 
   let user = null;
   let finalPassword = requested || knownPassword || generateStudentPassword();
@@ -107,26 +109,31 @@ export async function provisionStudentAccount({
       changed = true;
     } catch (err) {
       if (err?.code !== "auth/email-already-in-use") throw err;
-      if (!knownPassword) {
+      // Sign in with the stored password; if none is stored (e.g. an interrupted migration),
+      // the requested password may already be the account's password.
+      const candidates = [...new Set([knownPassword, requested].filter(Boolean))];
+      let signedInWith = "";
+      for (const candidate of candidates) {
+        try {
+          user = (await signInWithEmailAndPassword(pAuth, email, candidate)).user;
+          signedInWith = candidate;
+          break;
+        } catch (signInErr) {
+          if (signInErr?.code === "auth/too-many-requests") throw signInErr;
+        }
+      }
+      if (!user) {
         throw new Error(
           `A login already exists for ${cleanRoll} but its password is unknown. ` +
           "Delete that user in Firebase Console > Authentication, then try again."
         );
       }
-      try {
-        const cred = await signInWithEmailAndPassword(pAuth, email, knownPassword);
-        user = cred.user;
-      } catch (signInErr) {
-        throw new Error(
-          `Could not update the login for ${cleanRoll} (${signInErr?.code || signInErr?.message}). ` +
-          "Delete that user in Firebase Console > Authentication, then try again."
-        );
-      }
-      if (requested && requested !== knownPassword) {
+      if (requested && requested !== signedInWith) {
         await updatePassword(user, requested);
         changed = true;
       }
-      finalPassword = requested || knownPassword;
+      finalPassword = requested || signedInWith;
+      if (!knownPassword) changed = true;
     }
   } finally {
     await signOut(pAuth).catch(() => {});
@@ -164,14 +171,24 @@ export async function provisionStudentAccount({
  * One-time move of legacy `studentAuth` records (plain-text passwords) into Firebase Auth.
  * Admin only. Safe to run again: finished students are removed from `studentAuth`.
  */
-export async function migrateLegacyStudentAuth({ adminId = "", onProgress = () => {} } = {}) {
+export async function migrateLegacyStudentAuth({ adminId = "", onProgress = () => {}, concurrency = 8 } = {}) {
   const snap = await getDocs(collection(db, "studentAuth"));
   const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const result = { total: rows.length, migrated: 0, failed: [], stoppedEarly: false };
-  for (let i = 0; i < rows.length; i += 1) {
-    const row = rows[i];
+  let next = 0;
+  let finished = 0;
+  // Several students at a time; each worker uses its own provisioner Auth instance.
+  const worker = async (slot) => {
+    while (!result.stoppedEarly && next < rows.length) {
+      const row = rows[next];
+      next += 1;
+      await migrateOne(row, slot);
+      finished += 1;
+      onProgress({ index: finished, total: rows.length, studentId: row.studentId || row.id });
+    }
+  };
+  const migrateOne = async (row, slot) => {
     const studentId = row.studentId || row.id;
-    onProgress({ index: i + 1, total: rows.length, studentId });
     try {
       const studentSnap = await getDoc(doc(db, "students", studentId));
       const student = studentSnap.exists() ? studentSnap.data() : {};
@@ -185,17 +202,18 @@ export async function migrateLegacyStudentAuth({ adminId = "", onProgress = () =
         mustChangePassword: plain.length >= 6 ? row.mustChangePassword !== false : true,
         changedByRole: "migration",
         changedById: adminId,
-      });
+      }, { slot });
       await deleteDoc(doc(db, "studentAuth", row.id));
       result.migrated += 1;
     } catch (err) {
       result.failed.push({ studentId, error: err?.message || String(err) });
       if (err?.code === "auth/too-many-requests" || /too-many-requests|quota/i.test(String(err?.message))) {
         result.stoppedEarly = true;
-        break;
       }
     }
-  }
+  };
+  const workers = Math.max(1, Math.min(concurrency, rows.length));
+  await Promise.all(Array.from({ length: workers }, (_, slot) => worker(slot)));
   return result;
 }
 
