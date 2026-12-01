@@ -173,7 +173,8 @@ Supported roll header names: `rollNo`, `roll_no`, `roll`, `roll number`.
 
 ### `assignmentAiReviews/{submissionId}` (teacher-only)
 - teacherId, submissionId, assignmentId, classId, studentKey
-- aiSuggestedMarks, aiTotalMarks, aiFeedback, aiTaskNotes[{task, status, note}], aiConcerns, aiModel, aiFileName, aiGeneratedAt
+- aiSuggestedMarks, aiTotalMarks, aiFeedback, aiTaskNotes[{task, status, note}], aiConcerns, aiWritingPercent, aiWritingSignals, aiModel, aiFileName, aiGeneratedAt
+- aiWritingPercent is Claude's estimate (0-100) of how much of the work looks AI-generated: an indicator for the teacher, not proof
 - written by `api/grade.js`; students cannot read this collection
 
 ### `filePayloads/{fileId}`

@@ -50,6 +50,8 @@ const state = {
   helpingMaterials: [],
   helpingLoadError: "",
   aiReviews: {},
+  quizLibClass: "",
+  quizLibItem: "",
   aiReviewsError: "",
 };
 
@@ -501,45 +503,110 @@ function quizFilterLabel(q) {
   return `Quiz ${q.quizNumber ?? "?"}: ${q.title || "Untitled"}`;
 }
 
-function renderQuizClassFilterControls() {
-  const classes = [{ id: "", name: "All Classes" }, ...state.classes.map((c) => ({ id: c.id, name: c.name || c.id }))];
-  const analyticsHtml = classes
-    .map((row) => `<button type="button" class="filter-chip-btn ${state.analyticsClassFilter === row.id ? "active" : ""}" data-quiz-analytics-class="${row.id}">${escapeHtml(row.name)}</button>`)
-    .join("");
-  const reviewHtml = classes
-    .map((row) => `<button type="button" class="filter-chip-btn ${state.reviewClassFilter === row.id ? "active" : ""}" data-quiz-review-class="${row.id}">${escapeHtml(row.name)}</button>`)
-    .join("");
+// ---------- Workspace menus: class -> item ----------
+function ensureClassSelection(key) {
+  if (!state.classes.some((c) => c.id === state[key])) state[key] = state.classes[0]?.id || "";
+  return state[key];
+}
 
-  const analyticsQuizzes = state.quizzes.filter((q) => !state.analyticsClassFilter || q.classId === state.analyticsClassFilter);
-  const reviewQuizzes = state.quizzes.filter((q) => !state.reviewClassFilter || q.classId === state.reviewClassFilter);
-  const analyticsQuizHtml = [{ id: "", label: "All Quizzes" }, ...analyticsQuizzes.map((q) => ({ id: q.id, label: quizFilterLabel(q) }))]
-    .map((row) => `<button type="button" class="filter-chip-btn ${state.analyticsQuizFilter === row.id ? "active" : ""}" data-quiz-analytics-quiz="${row.id}">${escapeHtml(row.label)}</button>`)
-    .join("");
-  const reviewQuizHtml = [{ id: "", label: "All Quizzes" }, ...reviewQuizzes.map((q) => ({ id: q.id, label: quizFilterLabel(q) }))]
-    .map((row) => `<button type="button" class="filter-chip-btn ${state.reviewQuizFilter === row.id ? "active" : ""}" data-quiz-review-quiz="${row.id}">${escapeHtml(row.label)}</button>`)
-    .join("");
+function toDateValue(value) {
+  if (!value) return null;
+  const d = value?.toDate ? value.toDate() : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function shortDate(value) {
+  const d = toDateValue(value);
+  return d ? d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "-";
+}
+
+function classMenuHtml(activeId, attr, metaFor = (c) => c.subject || "") {
+  if (!state.classes.length) return "<p class='ws-empty'>No classes yet. Create one under Classes &amp; Enrollment.</p>";
+  return `<div class="ws-menu">
+    <span class="ws-menu-label">Class</span>
+    <div class="class-tabs" role="tablist">${state.classes.map((c) => `<button type="button" role="tab" aria-selected="${c.id === activeId}" class="class-tab${c.id === activeId ? " active" : ""}" data-${attr}="${escapeHtml(c.id)}">
+      <span class="class-tab-name">${escapeHtml(c.name || c.id)}</span>
+      <span class="class-tab-meta">${escapeHtml(metaFor(c))}</span>
+    </button>`).join("")}</div>
+  </div>`;
+}
+
+function itemMenuHtml(label, items, activeId, attr) {
+  if (!items.length) return "";
+  return `<div class="ws-menu">
+    <span class="ws-menu-label">${escapeHtml(label)}</span>
+    <div class="item-tabs" role="tablist">${items.map((it) => `<button type="button" role="tab" aria-selected="${it.id === activeId}" class="item-tab${it.id === activeId ? " active" : ""}" data-${attr}="${escapeHtml(it.id)}">
+      <span class="item-tab-top"><span class="item-tab-name">${escapeHtml(it.name)}</span>${it.badge ? `<span class="status-badge tone-${escapeHtml(it.tone || "slate")}">${escapeHtml(it.badge)}</span>` : ""}</span>
+      <span class="item-tab-meta">${escapeHtml(it.meta || "")}</span>
+    </button>`).join("")}</div>
+  </div>`;
+}
+
+function statTilesHtml(tiles) {
+  return `<div class="stat-tiles">${tiles.map((t) => `<div class="stat-tile${t.tone ? ` tone-${t.tone}` : ""}">
+    <span class="stat-value">${escapeHtml(String(t.value))}</span>
+    <span class="stat-label">${escapeHtml(t.label)}</span>
+  </div>`).join("")}</div>`;
+}
+
+function quizMenuItems(quizzes, allLabel) {
+  return [{ id: "", name: allLabel, meta: `${quizzes.length} quiz${quizzes.length === 1 ? "" : "zes"}` },
+    ...quizzes.map((q) => ({ id: q.id, name: `Quiz ${q.quizNumber ?? "?"}`, meta: q.title || "", badge: q.status === "published" ? "Published" : (q.status || "draft"), tone: q.status === "published" ? "green" : "slate" }))];
+}
+
+function renderQuizClassFilterControls() {
+  const analyticsClass = ensureClassSelection("analyticsClassFilter");
+  const reviewClass = ensureClassSelection("reviewClassFilter");
+  const analyticsQuizzes = state.quizzes.filter((q) => q.classId === analyticsClass);
+  const reviewQuizzes = state.quizzes.filter((q) => q.classId === reviewClass);
+  if (state.analyticsQuizFilter && !analyticsQuizzes.some((q) => q.id === state.analyticsQuizFilter)) state.analyticsQuizFilter = "";
+  if (state.reviewQuizFilter && !reviewQuizzes.some((q) => q.id === state.reviewQuizFilter)) state.reviewQuizFilter = "";
+  const download = (classId) => `<div class="ws-menu-actions"><button type="button" class="ws-btn" data-download-quiz-class-results="${escapeHtml(classId)}"><i class="bi bi-download" aria-hidden="true"></i> Class results CSV</button></div>`;
+  const none = "<p class='ws-empty'>No published quizzes in this class yet.</p>";
 
   const analyticsEl = qs("#quizAnalyticsClassFilters");
   const reviewEl = qs("#quizAttemptClassFilters");
-  if (analyticsEl) analyticsEl.innerHTML = `<div class="inline-actions filter-chip-wrap">${analyticsHtml}</div>
-    <div class="inline-actions filter-chip-wrap quiz-pick-row">${analyticsQuizHtml}</div>
-    ${state.analyticsClassFilter ? `<div><button type="button" data-download-quiz-class-results="${state.analyticsClassFilter}">Download Class Result CSV (Excel)</button></div>` : ""}`;
-  if (reviewEl) reviewEl.innerHTML = `<div class="inline-actions filter-chip-wrap">${reviewHtml}</div>
-    <div class="inline-actions filter-chip-wrap quiz-pick-row">${reviewQuizHtml}</div>
-    ${state.reviewClassFilter ? `<div><button type="button" data-download-quiz-class-results="${state.reviewClassFilter}">Download Class Result CSV (Excel)</button></div>` : ""}`;
+  if (analyticsEl) {
+    analyticsEl.innerHTML = classMenuHtml(analyticsClass, "quiz-analytics-class")
+      + (analyticsQuizzes.length ? itemMenuHtml("Quiz", quizMenuItems(analyticsQuizzes, "All quizzes"), state.analyticsQuizFilter, "quiz-analytics-quiz") : none)
+      + (analyticsClass ? download(analyticsClass) : "");
+  }
+  if (reviewEl) {
+    reviewEl.innerHTML = classMenuHtml(reviewClass, "quiz-review-class")
+      + (reviewQuizzes.length ? itemMenuHtml("Quiz", quizMenuItems(reviewQuizzes, "All quizzes"), state.reviewQuizFilter, "quiz-review-quiz") : none)
+      + (reviewClass ? download(reviewClass) : "");
+  }
 }
 
-function renderAssignmentClassFilterControls() {
-  const classes = [{ id: "", name: "All Classes" }, ...state.classes.map((c) => ({ id: c.id, name: c.name || c.id }))];
-  const html = classes
-    .map((row) => `<button type="button" class="filter-chip-btn ${state.assignmentClassFilter === row.id ? "active" : ""}" data-assignment-class-filter="${row.id}">${escapeHtml(row.name)}</button>`)
-    .join("");
-  const numberHtml = [{ id: "", label: "All Assignments" }, ...[1, 2, 3, 4].map((n) => ({ id: String(n), label: `Assignment ${n}` }))]
-    .map((row) => `<button type="button" class="filter-chip-btn ${state.assignmentNumberFilter === row.id ? "active" : ""}" data-assignment-number-filter="${row.id}">${escapeHtml(row.label)}</button>`)
-    .join("");
+function classAssignments(classId) {
+  return state.assignments
+    .filter((a) => a.classId === classId)
+    .sort((a, b) => Number(a.assignmentNumber || 0) - Number(b.assignmentNumber || 0));
+}
+
+function renderAssignmentClassFilterControls(submissions = [], enrollments = []) {
+  const classId = ensureClassSelection("assignmentClassFilter");
+  const list = classAssignments(classId);
+  if (!list.some((a) => a.id === state.assignmentNumberFilter)) state.assignmentNumberFilter = list[0]?.id || "";
+  const enrolledIn = (cid) => enrollments.filter((e) => e.classId === cid).length;
+  const now = Date.now();
+  const items = list.map((a) => {
+    const subs = submissions.filter((s) => s.assignmentId === a.id);
+    const toMark = subs.filter((s) => s.status !== "reviewed").length;
+    const due = toDateValue(a.deadline);
+    const closed = due && due.getTime() < now;
+    return {
+      id: a.id,
+      name: `Assignment ${a.assignmentNumber}`,
+      meta: `Due ${shortDate(a.deadline)} · ${subs.length}/${enrolledIn(classId)} submitted`,
+      badge: toMark ? `${toMark} to mark` : (closed ? "Closed" : "Open"),
+      tone: toMark ? "amber" : (closed ? "slate" : "green"),
+    };
+  });
   const el = qs("#assignmentClassFilters");
-  if (el) el.innerHTML = `<div class="inline-actions filter-chip-wrap">${html}</div>
-    <div class="inline-actions filter-chip-wrap quiz-pick-row">${numberHtml}</div>`;
+  if (!el) return;
+  el.innerHTML = classMenuHtml(classId, "assignment-class-filter", (c) => `${enrolledIn(c.id)} students · ${classAssignments(c.id).length} assignments`)
+    + (classId && !items.length ? "<p class='ws-empty'>No assignments in this class yet. Use New assignment to add one.</p>" : itemMenuHtml("Assignment", items, state.assignmentNumberFilter, "assignment-number-filter"));
 }
 
 function renderEvaluationClassFilterControls() {
@@ -1239,21 +1306,106 @@ function parsePastedQuestions(rawText) {
   return out;
 }
 
+function quizStatusBadge(quiz, draft) {
+  if (quiz?.status === "published") return { badge: quiz.acceptingAttempts ? "Live" : "Published", tone: quiz.acceptingAttempts ? "green" : "blue" };
+  if (quiz?.status === "archived") return { badge: "Archived", tone: "slate" };
+  if (quiz) return { badge: "Saved", tone: "slate" };
+  if (draft) return { badge: "Draft", tone: "amber" };
+  return { badge: "", tone: "slate" };
+}
+
+function quizMarks(questions = []) {
+  return questions.reduce((sum, x) => sum + Number(x.type === "theory" ? (x.maxMarks || 0) : 1), 0);
+}
+
+function questionPreviewHtml(questions = []) {
+  if (!questions.length) return "<p class='ws-empty'>No questions yet.</p>";
+  return `<ol class="q-preview">${questions.map((q) => {
+    const marks = q.type === "theory" ? Number(q.maxMarks || 0) : 1;
+    const body = q.type === "theory"
+      ? (q.theoryAnswer ? `<p class="q-answer"><span>Model answer:</span> ${escapeHtml(q.theoryAnswer)}</p>` : "")
+      : `<ul class="q-options">${(q.options || []).map((o, i) => `<li class="${Number(q.correctIndex) === i + 1 ? "correct" : ""}">${String.fromCharCode(65 + i)}. ${escapeHtml(o)}</li>`).join("")}</ul>`;
+    const text = escapeHtml(String(q.promptHtml || "").replace(/<[^>]+>/g, " "));
+    return `<li><div class="q-head"><span class="q-text">${text}</span><span class="status-badge tone-${q.type === "theory" ? "violet" : "blue"}">${q.type === "theory" ? "Theory" : "MCQ"} · ${marks}</span></div>${body}</li>`;
+  }).join("")}</ol>`;
+}
+
+function renderQuizLibrary() {
+  const menusEl = qs("#quizLibraryMenus");
+  const listEl = qs("#quizDraftsList");
+  if (!menusEl || !listEl) return;
+  const classId = ensureClassSelection("quizLibClass");
+  const numbers = [...new Set([
+    ...state.quizzes.filter((q) => q.classId === classId).map((q) => Number(q.quizNumber)),
+    ...state.quizDrafts.filter((d) => d.classId === classId).map((d) => Number(d.quizNumber)),
+  ])].filter((n) => Number.isFinite(n)).sort((x, y) => x - y);
+  if (!numbers.includes(Number(state.quizLibItem)) || state.quizLibItem === "") state.quizLibItem = numbers.length ? String(numbers[0]) : "";
+  const pick = (n) => ({
+    quiz: state.quizzes.find((q) => q.classId === classId && Number(q.quizNumber) === n),
+    draft: state.quizDrafts.find((d) => d.classId === classId && Number(d.quizNumber) === n),
+  });
+  const items = numbers.map((n) => {
+    const { quiz, draft } = pick(n);
+    const src = quiz || draft;
+    const st = quizStatusBadge(quiz, draft);
+    const when = src?.scheduledDate ? `On ${shortDate(src.scheduledDate)}` : `${(src?.questions || []).length} questions`;
+    return { id: String(n), name: `Quiz ${n}`, meta: `${when} · ${quizMarks(src?.questions)} marks`, badge: st.badge, tone: st.tone };
+  });
+  const countFor = (c) => {
+    const n = new Set([...state.quizzes, ...state.quizDrafts].filter((q) => q.classId === c.id).map((q) => Number(q.quizNumber))).size;
+    return `${n} quiz${n === 1 ? "" : "zes"}`;
+  };
+  menusEl.innerHTML = classMenuHtml(classId, "quiz-lib-class", countFor)
+    + (classId && !items.length ? "<p class='ws-empty'>No quizzes in this class yet. Use New quiz.</p>" : itemMenuHtml("Quiz", items, state.quizLibItem, "quiz-lib-item"));
+
+  if (!state.quizLibItem) {
+    listEl.innerHTML = "";
+    return;
+  }
+  const n = Number(state.quizLibItem);
+  const { quiz, draft } = pick(n);
+  const src = quiz || draft;
+  const className = state.classes.find((c) => c.id === classId)?.name || classId;
+  const questions = (draft || quiz)?.questions || [];
+  const mcq = questions.filter((x) => x.type !== "theory").length;
+  const st = quizStatusBadge(quiz, draft);
+  const antiCheatOn = quiz?.antiCheatEnabled !== false;
+
+  const quizActions = quiz ? `
+      <button data-edit-quiz="${quiz.id}" type="button" class="ws-btn"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button>
+      <button data-toggle-publish="${quiz.id}" type="button" class="ws-btn ${quiz.status === "published" ? "" : "ws-btn-primary"}">${quiz.status === "published" ? "Move to draft" : "Publish"}</button>
+      <button data-toggle-start="${quiz.id}" type="button" class="ws-btn">${quiz.acceptingAttempts ? "Stop attempts" : "Start attempts"}</button>
+      <button data-toggle-anticheat="${quiz.id}" type="button" class="ws-btn ${antiCheatOn ? "anticheat-on" : "anticheat-off"}"><i class="bi bi-shield-check" aria-hidden="true"></i> Anti-cheat ${antiCheatOn ? "on" : "off"}</button>
+      <button data-toggle-archive="${quiz.id}" type="button" class="ws-btn">${quiz.status === "archived" ? "Unarchive" : "Archive"}</button>
+      <button data-del-quiz="${quiz.id}" type="button" class="ws-btn ws-btn-danger"><i class="bi bi-trash" aria-hidden="true"></i> Delete</button>` : "";
+  const draftActions = draft ? `
+      <button data-edit-draft="${draft.id}" type="button" class="ws-btn"><i class="bi bi-pencil" aria-hidden="true"></i> Edit draft</button>
+      <button data-publish-draft="${draft.id}" type="button" class="ws-btn ws-btn-primary"><i class="bi bi-send" aria-hidden="true"></i> Publish${quiz ? " draft changes" : ""}</button>
+      <button data-del-draft="${draft.id}" type="button" class="ws-btn ws-btn-danger"><i class="bi bi-trash" aria-hidden="true"></i> Delete draft</button>` : "";
+
+  const planned = src?.scheduledDate ? `<i class="bi bi-calendar-event" aria-hidden="true"></i> Planned for ${escapeHtml(shortDate(src.scheduledDate))} · ` : "";
+  listEl.innerHTML = `<article class="ws-detail">
+    <header class="ws-detail-head">
+      <div>
+        <p class="ws-eyebrow">Quiz ${n} · ${escapeHtml(className)} ${st.badge ? `<span class="status-badge tone-${st.tone}">${escapeHtml(st.badge)}</span>` : ""}</p>
+        <h3>${escapeHtml(src?.title || `Quiz ${n}`)}</h3>
+        <p class="meta">${planned}${Number(src?.durationMin || 0)} min · ${Number(src?.attemptLimit || 1)} attempt(s)${draft && !quiz ? " · not visible to students" : ""}</p>
+      </div>
+      <div class="ws-actions">${draftActions}${quizActions}</div>
+    </header>
+    ${statTilesHtml([
+      { label: "Questions", value: questions.length },
+      { label: "MCQ (auto-marked)", value: mcq, tone: "blue" },
+      { label: "Theory (you mark)", value: questions.length - mcq, tone: "violet" },
+      { label: "Total marks", value: quizMarks(questions), tone: "green" },
+    ])}
+    ${quiz && draft ? "<p class='ws-note'>This quiz has unpublished draft changes. Publishing the draft replaces the live version.</p>" : ""}
+    <details class="ws-section" open><summary>Questions</summary>${questionPreviewHtml(questions)}</details>
+  </article>`;
+}
+
 function renderQuizDrafts() {
-  qs("#quizDraftsList").innerHTML = state.quizDrafts
-    .map((d) => {
-      const className = state.classes.find((c) => c.id === d.classId)?.name || d.classId;
-      return `<article class="item">
-        <h4>${escapeHtml(d.title || "Untitled")} (Quiz ${d.quizNumber})</h4>
-        <p class="meta">${escapeHtml(className)} | Updated ${fmtDate(d.updatedAt)} | ${d.questions?.length || 0} questions</p>
-        <div class="inline-actions">
-          <button data-edit-draft="${d.id}" type="button">Edit Draft</button>
-          <button data-publish-draft="${d.id}" type="button">Publish Draft</button>
-          <button data-del-draft="${d.id}" type="button">Delete Draft</button>
-        </div>
-      </article>`;
-    })
-    .join("") || "<p>No drafts yet.</p>";
+  renderQuizLibrary();
 }
 
 async function renderQuizAnalytics() {
@@ -1411,28 +1563,7 @@ async function renderQuizAttemptReviews() {
 }
 
 function renderQuizzes() {
-  qs("#quizzesList").innerHTML = state.quizzes
-    .map((q) => {
-      const className = state.classes.find((c) => c.id === q.classId)?.name || q.classId;
-      const totalTheory = (q.questions || []).filter((x) => x.type === "theory").length;
-      const totalMcq = (q.questions || []).filter((x) => x.type !== "theory").length;
-      const totalMarks = (q.questions || []).reduce((sum, x) => sum + Number(x.type === "mcq" ? 1 : (x.maxMarks || 0)), 0);
-      const antiCheatOn = q.antiCheatEnabled !== false;
-      return `<article class="item">
-      <h4>${escapeHtml(q.title)} (Quiz ${q.quizNumber})</h4>
-        <p class="meta">${escapeHtml(className)} | status: ${q.status || "draft"} | ${q.durationMin} mins | attempts limit: ${q.attemptLimit || 1} | MCQ:${totalMcq} Theory:${totalTheory} | Total Marks:${totalMarks}</p>
-        <p class="meta">Attempts open: ${q.acceptingAttempts ? "Yes" : "No"} | Anti-cheat: <span class="chip ${antiCheatOn ? "chip-green" : "chip-slate"}">${antiCheatOn ? "ON" : "OFF"}</span>${antiCheatOn ? ` <span class="chip chip-amber">Warnings allowed: ${Number(q.antiCheatLimit || 3)}</span>` : ""}</p>
-        <div class="inline-actions">
-          <button data-edit-quiz="${q.id}" type="button">Edit</button>
-          <button data-toggle-publish="${q.id}" type="button">${q.status === "published" ? "Move to Draft" : "Publish"}</button>
-          <button data-toggle-start="${q.id}" type="button">${q.acceptingAttempts ? "Stop Attempts" : "Start Attempts"}</button>
-          <button data-toggle-anticheat="${q.id}" type="button" class="${antiCheatOn ? "anticheat-on" : "anticheat-off"}">🛡️ Anti-cheat: ${antiCheatOn ? "ON" : "OFF"}</button>
-          <button data-toggle-archive="${q.id}" type="button">${q.status === "archived" ? "Unarchive" : "Archive"}</button>
-          <button data-del-quiz="${q.id}" type="button">Delete</button>
-        </div>
-      </article>`;
-    })
-    .join("") || "<p>No published/saved quizzes yet.</p>";
+  renderQuizLibrary();
 }
 
 // ---------- AI marking (suggestions live in assignmentAiReviews, readable by the owning teacher only) ----------
@@ -1445,6 +1576,18 @@ async function loadAiReviews() {
     state.aiReviews = {};
     state.aiReviewsError = err.message || "AI suggestions could not be loaded.";
   }
+}
+
+function aiWritingCellHtml(ai) {
+  if (!ai || ai.aiWritingPercent === undefined || ai.aiWritingPercent === null) return "<span class='meta'>-</span>";
+  const pct = Math.max(0, Math.min(100, Math.round(Number(ai.aiWritingPercent) || 0)));
+  const tone = pct >= 60 ? "red" : (pct >= 30 ? "amber" : "green");
+  const label = pct >= 60 ? "High" : (pct >= 30 ? "Medium" : "Low");
+  return `<div class="ai-meter tone-${tone}" title="Estimate only: AI-writing detection is not proof. Check by talking to the student.">
+      <div class="ai-meter-bar"><span style="width:${pct}%"></span></div>
+      <strong>${pct}%</strong> <span class="meta">${label}</span>
+    </div>
+    ${ai.aiWritingSignals ? `<details><summary class="small">Why</summary><p class="small">${escapeHtml(ai.aiWritingSignals)}</p></details>` : ""}`;
 }
 
 function aiCellHtml(submission, ai, total) {
@@ -1488,63 +1631,84 @@ async function renderAssignments() {
   const submissions = submissionsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const enrollments = enrollmentSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   await loadAiReviews();
-  renderAssignmentClassFilterControls();
-  const rows = state.assignments
-    .filter((a) => !state.assignmentClassFilter || a.classId === state.assignmentClassFilter)
-    .filter((a) => !state.assignmentNumberFilter || Number(a.assignmentNumber) === Number(state.assignmentNumberFilter));
-  qs("#assignmentsList").innerHTML = rows
-    .map((a) => {
-      const className = state.classes.find((c) => c.id === a.classId)?.name || a.classId;
-      const subs = submissions.filter((s) => s.assignmentId === a.id);
-      const classEnrollments = enrollments.filter((e) => e.classId === a.classId);
-      const submittedKeys = new Set(subs.map((s) => s.studentKey || studentKey(s.studentRollNo, s.studentName)));
-      const submittedCount = classEnrollments.filter((e) => submittedKeys.has(studentKey(e.rollNo, e.studentName))).length;
-      const unsubmitted = classEnrollments.filter((e) => !submittedKeys.has(studentKey(e.rollNo, e.studentName)));
-      const notSubmittedCount = unsubmitted.length;
-      const downloadableCount = subs.filter((s) => s.fileUrl || s.fileId).length;
-      const total = Number(a.totalMarks) || 20;
-      const needAi = subs.filter((s) => s.fileId && s.status !== "reviewed" && !state.aiReviews[s.id]).length;
-      const notSubmittedRows = unsubmitted
-        .sort((x, y) => String(x.rollNo || "").localeCompare(String(y.rollNo || "")))
-        .map((e) => `<li>${escapeHtml(e.studentName)} (${escapeHtml(e.rollNo)})</li>`)
-        .join("");
-      const reviewRows = subs
-        .sort((x, y) => String(x.studentRollNo || "").localeCompare(String(y.studentRollNo || "")))
-        .map((s) => {
-          const ai = state.aiReviews[s.id];
-          const returned = s.status === "reviewed";
-          // Before the mark is returned, prefill the editable fields with the AI suggestion.
-          const gradeValue = returned ? (s.grade ?? "") : (ai ? ai.aiSuggestedMarks : (s.grade ?? ""));
-          const feedbackValue = returned ? (s.feedback || "") : (ai ? ai.aiFeedback || "" : (s.feedback || ""));
-          return `<tr>
-          <td>${escapeHtml(s.studentName)}<br><span class="meta">${escapeHtml(s.studentRollNo || "")}</span></td>
-          <td><a href="${s.fileUrl || (s.fileId ? `./file.html?id=${encodeURIComponent(s.fileId)}&name=${encodeURIComponent(s.fileName || "download")}` : "#")}" target="_blank" rel="noopener">Download</a></td>
-          <td>${returned ? "Returned" : (ai ? "AI suggested" : escapeHtml(s.status || "submitted"))}</td>
-          <td>${aiCellHtml(s, ai, total)}</td>
-          <td><input data-grade="${s.id}" data-total="${total}" type="number" min="0" max="${total}" step="0.5" value="${escapeHtml(String(gradeValue))}" /> / ${total}</td>
-          <td><textarea data-feedback="${s.id}" rows="3">${escapeHtml(feedbackValue)}</textarea></td>
-          <td><button data-save-review="${s.id}" type="button">${returned ? "Update" : "Return to student"}</button></td>
-        </tr>`;
-        })
-        .join("");
-      return `<article class="item">
-        <h4>${escapeHtml(a.title)} (A${a.assignmentNumber})</h4>
-        <p class="meta">${escapeHtml(className)} | Deadline: ${fmtDate(a.deadline)} | Marks: ${total}</p>
-        <p class="meta">Summary: ${submittedCount}/${classEnrollments.length} submitted | ${notSubmittedCount} not submitted</p>
-        ${a.description ? `<details><summary>Tasks</summary><div class="assignment-brief">${escapeHtml(a.description).replace(/\n/g, "<br>")}</div></details>` : ""}
-        <div class="inline-actions">
-          <button data-ai-grade-all="${a.id}" type="button" ${needAi ? "" : "disabled"} title="Claude suggests a mark and feedback. Nothing reaches students until you click Return.">AI-mark new submissions (${needAi})</button>
-          <button data-bulk-download-assignment="${a.id}" type="button" ${downloadableCount ? "" : "disabled"}>Bulk Download Submissions (${downloadableCount})</button>
-          <button data-del-assignment="${a.id}" type="button">Delete Assignment</button>
-        </div>
-        <details>
-          <summary>Not submitted students (${notSubmittedCount})</summary>
-          ${notSubmittedRows ? `<ul>${notSubmittedRows}</ul>` : "<p class='ok'>Everyone enrolled has submitted.</p>"}
-        </details>
-        <div class="table-wrap"><table><thead><tr><th>Student</th><th>File</th><th>Status</th><th>AI suggestion</th><th>Mark</th><th>Feedback</th><th>Action</th></tr></thead><tbody>${reviewRows || "<tr><td colspan='7'>No submissions</td></tr>"}</tbody></table></div>
-      </article>`;
-    })
-    .join("") || "<p>No assignments for selected class.</p>";
+  renderAssignmentClassFilterControls(submissions, enrollments);
+  const listEl = qs("#assignmentsList");
+  const a = state.assignments.find((x) => x.id === state.assignmentNumberFilter);
+  if (!a) {
+    listEl.innerHTML = "";
+    return;
+  }
+  const className = state.classes.find((c) => c.id === a.classId)?.name || a.classId;
+  const subs = submissions
+    .filter((s) => s.assignmentId === a.id)
+    .sort((x, y) => String(x.studentRollNo || "").localeCompare(String(y.studentRollNo || "")));
+  const classEnrollments = enrollments.filter((e) => e.classId === a.classId);
+  const submittedKeys = new Set(subs.map((s) => s.studentKey || studentKey(s.studentRollNo, s.studentName)));
+  const unsubmitted = classEnrollments
+    .filter((e) => !submittedKeys.has(studentKey(e.rollNo, e.studentName)))
+    .sort((x, y) => String(x.rollNo || "").localeCompare(String(y.rollNo || "")));
+  const downloadableCount = subs.filter((s) => s.fileUrl || s.fileId).length;
+  const total = Number(a.totalMarks) || 20;
+  const needAi = subs.filter((s) => s.fileId && s.status !== "reviewed" && !state.aiReviews[s.id]).length;
+  const aiWaiting = subs.filter((s) => s.status !== "reviewed" && state.aiReviews[s.id]).length;
+  const returnedCount = subs.filter((s) => s.status === "reviewed").length;
+  const due = toDateValue(a.deadline);
+
+  const reviewRows = subs.map((s) => {
+    const ai = state.aiReviews[s.id];
+    const returned = s.status === "reviewed";
+    // Before the mark is returned, prefill the editable fields with the AI suggestion.
+    const gradeValue = returned ? (s.grade ?? "") : (ai ? ai.aiSuggestedMarks : (s.grade ?? ""));
+    const feedbackValue = returned ? (s.feedback || "") : (ai ? ai.aiFeedback || "" : (s.feedback || ""));
+    const statusBadge = returned
+      ? "<span class='status-badge tone-green'>Returned</span>"
+      : (ai ? "<span class='status-badge tone-blue'>AI suggested</span>" : "<span class='status-badge tone-amber'>To mark</span>");
+    const href = s.fileUrl || (s.fileId ? `./file.html?id=${encodeURIComponent(s.fileId)}&name=${encodeURIComponent(s.fileName || "download")}` : "#");
+    return `<tr>
+      <td><strong>${escapeHtml(s.studentName)}</strong><br><span class="meta">${escapeHtml(s.studentRollNo || "")}</span><br><span class="meta small">${fmtDate(s.submittedAt)}</span></td>
+      <td><a class="ws-link" href="${href}" target="_blank" rel="noopener"><i class="bi bi-file-earmark-arrow-down" aria-hidden="true"></i> ${escapeHtml(s.fileName || "Download")}</a></td>
+      <td>${statusBadge}</td>
+      <td>${aiCellHtml(s, ai, total)}</td>
+      <td>${aiWritingCellHtml(ai)}</td>
+      <td class="nowrap"><input data-grade="${s.id}" data-total="${total}" type="number" min="0" max="${total}" step="0.5" value="${escapeHtml(String(gradeValue))}" /> / ${total}</td>
+      <td><textarea data-feedback="${s.id}" rows="3">${escapeHtml(feedbackValue)}</textarea></td>
+      <td><button data-save-review="${s.id}" type="button" class="ws-btn ${returned ? "" : "ws-btn-primary"}">${returned ? "Update" : "Return"}</button></td>
+    </tr>`;
+  }).join("");
+
+  const dueText = due ? due.toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-";
+  listEl.innerHTML = `<article class="ws-detail">
+    <header class="ws-detail-head">
+      <div>
+        <p class="ws-eyebrow">Assignment ${escapeHtml(String(a.assignmentNumber))} · ${escapeHtml(className)}</p>
+        <h3>${escapeHtml(a.title)}</h3>
+        <p class="meta"><i class="bi bi-calendar-event" aria-hidden="true"></i> Due ${escapeHtml(dueText)} · ${total} marks</p>
+      </div>
+      <div class="ws-actions">
+        <button data-ai-grade-all="${a.id}" type="button" class="ws-btn ws-btn-primary" ${needAi ? "" : "disabled"} title="Claude suggests a mark and feedback. Nothing reaches students until you click Return."><i class="bi bi-stars" aria-hidden="true"></i> AI-mark new (${needAi})</button>
+        <button data-bulk-download-assignment="${a.id}" type="button" class="ws-btn" ${downloadableCount ? "" : "disabled"}><i class="bi bi-file-zip" aria-hidden="true"></i> Download all (${downloadableCount})</button>
+        <button data-del-assignment="${a.id}" type="button" class="ws-btn ws-btn-danger"><i class="bi bi-trash" aria-hidden="true"></i> Delete</button>
+      </div>
+    </header>
+    ${statTilesHtml([
+      { label: "Enrolled", value: classEnrollments.length },
+      { label: "Submitted", value: subs.length, tone: "blue" },
+      { label: "Not submitted", value: unsubmitted.length, tone: unsubmitted.length ? "amber" : "" },
+      { label: "AI suggested", value: aiWaiting, tone: "violet" },
+      { label: "Returned", value: returnedCount, tone: "green" },
+    ])}
+    ${a.description ? `<details class="ws-section"><summary>Tasks and what to submit</summary><div class="assignment-brief">${escapeHtml(a.description).replace(/\n/g, "<br>")}</div></details>` : ""}
+    <h4 class="ws-section-title">Submissions</h4>
+    ${subs.length
+      ? `<div class="table-wrap ws-table"><table><thead><tr><th>Student</th><th>File</th><th>Status</th><th>AI suggestion</th><th title="Claude's estimate of how much of the work looks AI-generated. An indicator, not proof.">AI-written estimate</th><th>Mark</th><th>Feedback to student</th><th></th></tr></thead><tbody>${reviewRows}</tbody></table></div>`
+      : "<p class='ws-empty'>No submissions yet.</p>"}
+    <details class="ws-section">
+      <summary>Not submitted (${unsubmitted.length})</summary>
+      ${unsubmitted.length
+        ? `<ul class="name-grid">${unsubmitted.map((e) => `<li><span>${escapeHtml(e.studentName)}</span><span class="meta">${escapeHtml(e.rollNo)}</span></li>`).join("")}</ul>`
+        : "<p class='ok'>Everyone enrolled has submitted.</p>"}
+    </details>
+  </article>`;
 }
 
 async function deleteFirestorePayload(fileId) {
@@ -1676,6 +1840,7 @@ async function publishDraft(draftId, { antiCheatEnabled } = {}) {
       antiCheatEnabled: antiCheatEnabled !== undefined ? !!antiCheatEnabled : d.antiCheatEnabled !== false,
       antiCheatLimit: Math.max(1, Math.min(10, Number(d.antiCheatLimit || 3))),
       questions: (d.questions || []).map(normalizeQuestion),
+      scheduledDate: d.scheduledDate || "",
       status: "published",
       acceptingAttempts: true,
       startedAt: serverTimestamp(),
@@ -1719,6 +1884,21 @@ function wireStaticEvents() {
     window.location.href = "./index.html";
   });
   qs("#downloadEnrollCredentialsBtn")?.addEventListener("click", downloadEnrollCredentialsCsv);
+  const setAssignmentCreateOpen = (open) => {
+    qs("#assignmentCreatePanel")?.classList.toggle("hidden", !open);
+    qs("#toggleAssignmentCreate")?.setAttribute("aria-expanded", String(open));
+    if (open && state.assignmentClassFilter) qs("#assignmentClassId").value = state.assignmentClassFilter;
+  };
+  qs("#toggleAssignmentCreate")?.addEventListener("click", () => {
+    setAssignmentCreateOpen(qs("#assignmentCreatePanel")?.classList.contains("hidden"));
+  });
+  qs("#cancelAssignmentCreate")?.addEventListener("click", () => setAssignmentCreateOpen(false));
+  qs("#newQuizBtn")?.addEventListener("click", () => {
+    resetQuizEditor();
+    if (state.quizLibClass) qs("#quizClassId").value = state.quizLibClass;
+    qs("#quiz-builder-tab")?.click();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
   qs("#lectureFiles")?.addEventListener("change", updateLectureFileSummary);
   qs("#helpingFiles")?.addEventListener("change", updateHelpingFileSummary);
 
@@ -2415,6 +2595,23 @@ function wireLectureEvents() {
 }
 
 function wireDynamicEvents() {
+  qsa("[data-quiz-lib-class]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.quizLibClass = btn.dataset.quizLibClass || "";
+      state.quizLibItem = "";
+      renderQuizLibrary();
+      wireDynamicEvents();
+    });
+  });
+
+  qsa("[data-quiz-lib-item]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.quizLibItem = btn.dataset.quizLibItem || "";
+      renderQuizLibrary();
+      wireDynamicEvents();
+    });
+  });
+
   qsa("[data-quiz-analytics-class]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.analyticsClassFilter = btn.dataset.quizAnalyticsClass || "";
@@ -2542,6 +2739,7 @@ function wireDynamicEvents() {
       renderQuestionBuilder();
       wireQuestionBuilderInputs();
       setDraftStatus("Draft loaded.");
+      qs("#quiz-builder-tab")?.click();
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
   });
@@ -2601,6 +2799,7 @@ function wireDynamicEvents() {
       renderQuestionBuilder();
       wireQuestionBuilderInputs();
       setDraftStatus("Published quiz loaded for editing.");
+      qs("#quiz-builder-tab")?.click();
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
   });
@@ -2971,7 +3170,7 @@ function wireDynamicEvents() {
 async function initAssignmentCreate() {
   qs("#assignmentForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    await addDoc(collection(db, "assignments"), {
+    const created = await addDoc(collection(db, "assignments"), {
       teacherId: state.me.uid,
       classId: qs("#assignmentClassId").value,
       assignmentNumber: Number(qs("#assignmentNumber").value),
@@ -2981,7 +3180,11 @@ async function initAssignmentCreate() {
       deadline: new Date(qs("#assignmentDeadline").value).toISOString(),
       createdAt: serverTimestamp(),
     });
+    state.assignmentClassFilter = qs("#assignmentClassId").value;
+    state.assignmentNumberFilter = created.id;
     e.target.reset();
+    qs("#assignmentCreatePanel")?.classList.add("hidden");
+    qs("#toggleAssignmentCreate")?.setAttribute("aria-expanded", "false");
     await refreshData();
   });
 }

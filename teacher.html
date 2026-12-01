@@ -15,7 +15,7 @@
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet" />
   <link rel="stylesheet" href="./css/styles.css" />
-  <link rel="stylesheet" href="./css/theme.css?v=20261201-1" />
+  <link rel="stylesheet" href="./css/theme.css?v=20261201-2" />
 </head>
 <body class="app-dashboard has-shell app-teacher">
 <div class="app-shell">
@@ -153,26 +153,26 @@
         <section class="card quiz-portal">
       <div class="quiz-portal-head">
         <h2>Quiz Portal</h2>
-        <p class="meta">Workflow: select class/quiz -> add/edit questions -> auto-save draft -> publish -> start/stop attempts.</p>
+        <p class="meta">Quizzes for each class: build, review drafts, publish when ready, then follow results.</p>
       </div>
 
       <ul class="nav nav-pills quiz-subtabs" id="quizSubTabs" role="tablist">
         <li class="nav-item" role="presentation">
-          <button class="nav-link active" id="quiz-builder-tab" data-bs-toggle="tab" data-bs-target="#quiz-builder-pane" type="button" role="tab" aria-controls="quiz-builder-pane" aria-selected="true">🛠️ Build &amp; Preview</button>
+          <button class="nav-link active" id="quiz-library-tab" data-bs-toggle="tab" data-bs-target="#quiz-library-pane" type="button" role="tab" aria-controls="quiz-library-pane" aria-selected="true"><i class="bi bi-collection" aria-hidden="true"></i> Quizzes</button>
         </li>
         <li class="nav-item" role="presentation">
-          <button class="nav-link" id="quiz-library-tab" data-bs-toggle="tab" data-bs-target="#quiz-library-pane" type="button" role="tab" aria-controls="quiz-library-pane" aria-selected="false">📚 Drafts &amp; Quizzes</button>
+          <button class="nav-link" id="quiz-builder-tab" data-bs-toggle="tab" data-bs-target="#quiz-builder-pane" type="button" role="tab" aria-controls="quiz-builder-pane" aria-selected="false"><i class="bi bi-pencil-square" aria-hidden="true"></i> Build / Edit</button>
         </li>
         <li class="nav-item" role="presentation">
-          <button class="nav-link" id="quiz-analytics-tab" data-bs-toggle="tab" data-bs-target="#quiz-analytics-pane" type="button" role="tab" aria-controls="quiz-analytics-pane" aria-selected="false">📊 Analytics</button>
+          <button class="nav-link" id="quiz-analytics-tab" data-bs-toggle="tab" data-bs-target="#quiz-analytics-pane" type="button" role="tab" aria-controls="quiz-analytics-pane" aria-selected="false"><i class="bi bi-bar-chart" aria-hidden="true"></i> Analytics</button>
         </li>
         <li class="nav-item" role="presentation">
-          <button class="nav-link" id="quiz-reviews-tab" data-bs-toggle="tab" data-bs-target="#quiz-reviews-pane" type="button" role="tab" aria-controls="quiz-reviews-pane" aria-selected="false">✍️ Attempt Reviews</button>
+          <button class="nav-link" id="quiz-reviews-tab" data-bs-toggle="tab" data-bs-target="#quiz-reviews-pane" type="button" role="tab" aria-controls="quiz-reviews-pane" aria-selected="false"><i class="bi bi-check2-square" aria-hidden="true"></i> Attempt Reviews</button>
         </li>
       </ul>
 
       <div class="tab-content quiz-subtab-content">
-        <div class="tab-pane fade show active" id="quiz-builder-pane" role="tabpanel" aria-labelledby="quiz-builder-tab" tabindex="0">
+        <div class="tab-pane fade" id="quiz-builder-pane" role="tabpanel" aria-labelledby="quiz-builder-tab" tabindex="0">
           <div class="quiz-shell">
             <div class="quiz-left card">
               <h3 class="quiz-panel-title">1. Quiz Setup</h3>
@@ -260,24 +260,22 @@
           <input id="quizDraftId" type="hidden" />
         </div>
 
-        <div class="tab-pane fade" id="quiz-library-pane" role="tabpanel" aria-labelledby="quiz-library-tab" tabindex="0">
-          <details open>
-            <summary><strong>All Drafts</strong></summary>
-            <div id="quizDraftsList" class="list quiz-scroll-list"></div>
-          </details>
-          <details open>
-            <summary><strong>All Quizzes</strong></summary>
-            <div id="quizzesList" class="list quiz-scroll-list"></div>
-          </details>
+        <div class="tab-pane fade show active" id="quiz-library-pane" role="tabpanel" aria-labelledby="quiz-library-tab" tabindex="0">
+          <div class="ws-toolbar">
+            <p class="meta">Choose a class, then a quiz. Drafts stay hidden from students until you publish them.</p>
+            <button type="button" id="newQuizBtn" class="ws-btn ws-btn-primary"><i class="bi bi-plus-lg" aria-hidden="true"></i> New quiz</button>
+          </div>
+          <div id="quizLibraryMenus" class="ws-menus"></div>
+          <div id="quizDraftsList" class="ws-body"></div>
         </div>
 
         <div class="tab-pane fade" id="quiz-analytics-pane" role="tabpanel" aria-labelledby="quiz-analytics-tab" tabindex="0">
-          <div id="quizAnalyticsClassFilters" class="quiz-analytics-toolbar"></div>
+          <div id="quizAnalyticsClassFilters" class="ws-menus"></div>
           <div id="quizAnalyticsList" class="list quiz-scroll-list-lg"></div>
         </div>
 
         <div class="tab-pane fade" id="quiz-reviews-pane" role="tabpanel" aria-labelledby="quiz-reviews-tab" tabindex="0">
-          <div id="quizAttemptClassFilters" class="quiz-analytics-toolbar"></div>
+          <div id="quizAttemptClassFilters" class="ws-menus"></div>
           <div id="quizAttemptReviewsList" class="list quiz-scroll-list-lg"></div>
         </div>
       </div>
@@ -285,30 +283,39 @@
       </div>
 
       <div class="tab-pane fade" id="teacher-assignments-pane" role="tabpanel" aria-labelledby="teacher-assignments-tab" tabindex="0">
-        <section class="card quiz-portal">
-          <div class="quiz-portal-head">
-            <h2>Assignments</h2>
-            <p class="meta">Workflow: create assignment -> students submit -> filter by class/number -> review &amp; bulk download.</p>
+        <section class="card quiz-portal ws">
+          <div class="ws-head">
+            <div>
+              <h2>Assignments</h2>
+              <p class="meta">Choose a class, then an assignment. Review submissions, check AI suggestions and return marks.</p>
+            </div>
+            <button type="button" id="toggleAssignmentCreate" class="ws-btn ws-btn-primary" aria-expanded="false" aria-controls="assignmentCreatePanel"><i class="bi bi-plus-lg" aria-hidden="true"></i> New assignment</button>
           </div>
-          <h3 class="quiz-panel-title">1. Create Assignment</h3>
-          <form id="assignmentForm" class="grid two">
-            <select id="assignmentClassId" required></select>
-            <select id="assignmentNumber" required>
-              <option value="">Assignment Number</option>
-              <option value="1">Assignment 1</option>
-              <option value="2">Assignment 2</option>
-              <option value="3">Assignment 3</option>
-              <option value="4">Assignment 4</option>
-            </select>
-            <input id="assignmentTitle" placeholder="Assignment title" required />
-            <input id="assignmentDeadline" type="datetime-local" required />
-            <input id="assignmentTotalMarks" type="number" min="1" max="100" value="20" title="Total marks" placeholder="Total marks" required />
-            <textarea id="assignmentDescription" rows="5" placeholder="Tasks and what to submit (shown to students and used for AI marking)"></textarea>
-            <button type="submit" class="quiz-action-primary">+ Create Assignment</button>
-          </form>
-          <h3 class="quiz-panel-title">2. Manage &amp; Review</h3>
-          <div id="assignmentClassFilters" class="quiz-analytics-toolbar"></div>
-          <div id="assignmentsList" class="list quiz-scroll-list-lg"></div>
+          <div id="assignmentCreatePanel" class="ws-create hidden">
+            <h3 class="ws-create-title">New assignment</h3>
+            <form id="assignmentForm" class="ws-form">
+              <label>Class<select id="assignmentClassId" required></select></label>
+              <label>Number
+                <select id="assignmentNumber" required>
+                  <option value="">Select</option>
+                  <option value="1">Assignment 1</option>
+                  <option value="2">Assignment 2</option>
+                  <option value="3">Assignment 3</option>
+                  <option value="4">Assignment 4</option>
+                </select>
+              </label>
+              <label class="span-2">Title<input id="assignmentTitle" placeholder="e.g. Kotlin basics + Calculator app" required /></label>
+              <label>Deadline<input id="assignmentDeadline" type="datetime-local" required /></label>
+              <label>Total marks<input id="assignmentTotalMarks" type="number" min="1" max="100" value="20" required /></label>
+              <label class="span-2">Tasks and what to submit<textarea id="assignmentDescription" rows="6" placeholder="Shown to students and used for AI marking"></textarea></label>
+              <div class="span-2 ws-form-actions">
+                <button type="button" id="cancelAssignmentCreate" class="ws-btn">Cancel</button>
+                <button type="submit" class="ws-btn ws-btn-primary">Create assignment</button>
+              </div>
+            </form>
+          </div>
+          <div id="assignmentClassFilters" class="ws-menus"></div>
+          <div id="assignmentsList" class="ws-body"></div>
         </section>
       </div>
 
@@ -350,8 +357,8 @@
   </div>
 </div>
 
-  <script type="module" src="./js/teacher.js?v=20261201-1"></script>
-  <script src="./js/shell.js?v=20261201-1" defer></script>
+  <script type="module" src="./js/teacher.js?v=20261201-2"></script>
+  <script src="./js/shell.js?v=20261201-2" defer></script>
   <script src="./js/pwa.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
 </body>
