@@ -691,6 +691,19 @@ async function loadAssignments() {
   renderMyClasses();
 }
 
+// AI-content check shown to the student: Claude's estimate of how much of the work looks AI-generated.
+function aiContentHtml(sub) {
+  if (!sub || sub.aiWritingPercent === undefined || sub.aiWritingPercent === null) return "";
+  const pct = Math.max(0, Math.min(100, Math.round(Number(sub.aiWritingPercent) || 0)));
+  const level = pct >= 60 ? "High" : (pct >= 30 ? "Medium" : "Low");
+  const tone = pct >= 60 ? "high" : (pct >= 30 ? "medium" : "low");
+  return `<div class="ai-content ai-content-${tone}">
+      <div class="ai-content-head"><span>AI-content check</span><strong>${pct}% · ${level}</strong></div>
+      <div class="ai-content-bar"><span style="width:${pct}%"></span></div>
+      <p>Estimated share of your work that looks AI-generated (e.g. ChatGPT). It is an estimate, not proof; your teacher reviews it${pct >= 30 ? " and may ask you to explain your work" : ""}.</p>
+    </div>`;
+}
+
 // Ask the server to AI-mark a fresh submission. Best effort: if instant marking is off or fails,
 // the teacher still marks it, so the student just sees "Waiting for marking".
 async function requestInstantAiMark(submissionId) {
@@ -733,11 +746,13 @@ function renderAssignments() {
             <div class="mark-head"><span class="mark-label">Final mark</span><span class="mark-tag">Checked by teacher</span></div>
             <div class="mark-value">${outOf(submitted.grade)}</div>
             ${submitted.feedback ? `<p><strong>Feedback:</strong> ${escapeHtml(submitted.feedback)}</p>` : ""}
+            ${aiContentHtml(submitted)}
           </div>` : ""}
         ${provisional ? `<div class="mark-box mark-ai">
             <div class="mark-head"><span class="mark-label">AI mark (provisional)</span><span class="mark-tag">Not final</span></div>
             <div class="mark-value">${outOf(submitted.aiMarks)}</div>
             ${submitted.aiFeedback ? `<p><strong>AI feedback:</strong> ${escapeHtml(submitted.aiFeedback)}</p>` : ""}
+            ${aiContentHtml(submitted)}
             <p class="mark-note">This mark was given by AI (Claude). Your teacher will review it and may change it. The final mark appears here once your teacher returns it.</p>
           </div>` : ""}
         ${marking ? `<p class="meta"><i class="bi bi-hourglass-split" aria-hidden="true"></i> AI is checking your work. This can take a minute...</p>` : ""}

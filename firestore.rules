@@ -68,7 +68,7 @@ service cloud.firestore {
 
     // Fields on a submission that only the teacher or the marking function may set.
     function markFields() {
-      return ["grade", "feedback", "reviewedAt", "aiMarks", "aiTotalMarks", "aiFeedback", "aiStatus", "aiMarkedAt"];
+      return ["grade", "feedback", "reviewedAt", "aiMarks", "aiTotalMarks", "aiFeedback", "aiStatus", "aiMarkedAt", "aiWritingPercent"];
     }
 
     function teacherOwnsPayloadModule(fileId, moduleName) {

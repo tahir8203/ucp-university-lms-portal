@@ -476,20 +476,21 @@ export default async function handler(req, res) {
     const review = reviewFromResult(result, { teacherId, submissionId, submission, assignment, fileName: file.name, triggeredBy });
     await fsSet(readToken, `assignmentAiReviews/${encodeURIComponent(submissionId)}`, review);
 
-    // Provisional mark + feedback the student may see until the teacher returns the final mark.
+    // Provisional mark, feedback and AI-content percentage the student may see until the teacher returns the final mark.
     if (submission.status !== "reviewed") {
       await fsUpdate(readToken, `assignmentSubmissions/${encodeURIComponent(submissionId)}`, {
         aiMarks: result.marks,
         aiTotalMarks: result.total,
         aiFeedback: result.feedback,
+        aiWritingPercent: result.aiWritingPercent,
         aiStatus: "provisional",
         aiMarkedAt: new Date(),
       });
     }
 
     if (!isTeacher) {
-      // Students get only the provisional mark and feedback back, never the AI-written estimate.
-      return res.status(200).json({ ok: true, provisional: { marks: result.marks, total: result.total, feedback: result.feedback } });
+      // Students get the provisional mark, feedback and the AI-content percentage (not the teacher's notes).
+      return res.status(200).json({ ok: true, provisional: { marks: result.marks, total: result.total, feedback: result.feedback, aiWritingPercent: result.aiWritingPercent } });
     }
     return res.status(200).json({
       ok: true,

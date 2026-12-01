@@ -978,3 +978,15 @@ p.danger, .danger.small { color: var(--danger, #b42318); }
 .mark-ai .mark-value { color: var(--warn); }
 .mark-note { font-size: 0.85rem; color: var(--ink-2); }
 .ws-textarea { width: 100%; margin: 6px 0 8px; }
+
+/* ===== Student AI-content check ===== */
+.ai-content { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius-sm); background: #fff; border: 1px solid var(--line); }
+.ai-content p { margin: 6px 0 0; font-size: 0.82rem; color: var(--ink-2); }
+.ai-content-head { display: flex; justify-content: space-between; gap: 8px; font-size: 0.85rem; color: var(--ink-2); font-weight: 600; }
+.ai-content-bar { height: 6px; border-radius: 999px; background: var(--surface-hover); overflow: hidden; margin-top: 6px; }
+.ai-content-bar span { display: block; height: 100%; border-radius: 999px; background: var(--ok); }
+.ai-content-low strong { color: var(--ok); }
+.ai-content-medium strong { color: var(--warn); }
+.ai-content-medium .ai-content-bar span { background: var(--warn); }
+.ai-content-high strong { color: var(--danger); }
+.ai-content-high .ai-content-bar span { background: var(--danger); }
