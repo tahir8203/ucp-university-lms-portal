@@ -956,3 +956,19 @@ p.danger, .danger.small { color: var(--danger, #b42318); }
   .q-options { grid-template-columns: 1fr; }
   .ws-detail { padding: 14px; }
 }
+
+/* ===== Student mark boxes (final vs provisional AI) + teacher model answer ===== */
+.mark-box { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; margin: 8px 0; background: var(--surface-2); }
+.mark-box p { margin: 6px 0 0; }
+.mark-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mark-label { font-weight: 700; color: var(--ink-2); font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.mark-tag { font-size: 0.72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+.mark-value { font-size: 1.6rem; font-weight: 800; line-height: 1.2; margin-top: 4px; }
+.mark-final { border-color: #b7e2c6; background: var(--ok-soft); }
+.mark-final .mark-tag { background: #fff; color: var(--ok); }
+.mark-final .mark-value { color: var(--ok); }
+.mark-ai { border-color: #f2d49b; background: var(--warn-soft); }
+.mark-ai .mark-tag { background: #fff; color: var(--warn); }
+.mark-ai .mark-value { color: var(--warn); }
+.mark-note { font-size: 0.85rem; color: var(--ink-2); }
+.ws-textarea { width: 100%; margin: 6px 0 8px; }

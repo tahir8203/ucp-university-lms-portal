@@ -10,7 +10,7 @@
 //   The student's submission (and its final `grade`) is not touched; the teacher returns the mark from the UI.
 
 import Anthropic from "@anthropic-ai/sdk";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { createRemoteJWKSet, jwtVerify, SignJWT, importPKCS8 } from "jose";
 import mammoth from "mammoth";
 import JSZip from "jszip";
 
@@ -51,7 +51,49 @@ async function verifyIdToken(req) {
   }
 }
 
-// ---------- Firestore REST (as the signed-in teacher) ----------
+// ---------- Server access (optional): Firebase service account from FIREBASE_SERVICE_ACCOUNT ----------
+// Needed only for marking triggered by a student's own upload: the student may not read the
+// teacher-only model answer or write the teacher-only AI review, so the server does it itself.
+let adminTokenCache = { token: "", expires: 0 };
+
+function serviceAccount() {
+  const raw = String(process.env.FIREBASE_SERVICE_ACCOUNT || "").trim();
+  if (!raw) return null;
+  try {
+    const json = raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8");
+    const sa = JSON.parse(json);
+    return sa.client_email && sa.private_key ? sa : null;
+  } catch {
+    return null;
+  }
+}
+
+async function getAdminToken() {
+  const sa = serviceAccount();
+  if (!sa) return "";
+  if (adminTokenCache.token && adminTokenCache.expires > Date.now() + 60_000) return adminTokenCache.token;
+  const key = await importPKCS8(sa.private_key, "RS256");
+  const now = Math.floor(Date.now() / 1000);
+  const assertion = await new SignJWT({ scope: "https://www.googleapis.com/auth/datastore" })
+    .setProtectedHeader({ alg: "RS256", typ: "JWT" })
+    .setIssuer(sa.client_email)
+    .setSubject(sa.client_email)
+    .setAudience("https://oauth2.googleapis.com/token")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 3600)
+    .sign(key);
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
+  });
+  if (!res.ok) throw new HttpError(502, "Server could not sign in to Firebase (check FIREBASE_SERVICE_ACCOUNT).");
+  const json = await res.json();
+  adminTokenCache = { token: json.access_token, expires: Date.now() + Number(json.expires_in || 3600) * 1000 };
+  return adminTokenCache.token;
+}
+
+// ---------- Firestore REST (as the signed-in teacher, or as the server) ----------
 function fromValue(v) {
   if (!v || typeof v !== "object") return null;
   if ("stringValue" in v) return v.stringValue;
@@ -115,6 +157,18 @@ async function fsSet(token, path, data) {
     throw new HttpError(403, "Saving the AI suggestion was refused by Firestore rules (assignmentAiReviews rule not deployed?).");
   }
   if (!res.ok) throw new HttpError(502, `Could not save the AI suggestion (${res.status}).`);
+}
+
+// Update only the given fields of an existing document.
+async function fsUpdate(token, path, data) {
+  const mask = Object.keys(data).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join("&");
+  const body = { fields: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, toValue(v)])) };
+  const res = await fetch(`${FIRESTORE}/${path}?${mask}&currentDocument.exists=true`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new HttpError(502, `Could not save the provisional mark (${res.status}).`);
 }
 
 // ---------- Submission file -> Claude content blocks ----------
@@ -236,6 +290,7 @@ const SYSTEM_PROMPT = `You help a university teacher mark student assignments in
 You suggest a mark and short feedback; the teacher reviews and edits it before the student sees anything.
 
 Mark against the assignment's own tasks and deliverables. Give credit for each task in proportion to how completely and correctly it is done, and say which tasks are done, partly done or missing.
+When the teacher gives a model answer or marking guide, use it as the reference for what a correct answer contains, not as text to match. Students answer in their own words, follow other books, websites or class notes, use different but valid notation, examples, variable names, grammars, algorithms or program designs. Give full credit when the meaning and result are correct, even if nothing is worded like the model answer; deduct only for ideas that are missing or wrong. If the student's approach differs from the model answer but is correct, say so in the task note.
 Be fair and consistent: a complete, correct submission earns full or near-full marks; missing tasks lose their share; small mistakes cost little.
 Screenshots, code, a report or a ZIP of a project may all be valid evidence. If the submission is the wrong file, empty or unreadable, give a low mark and say so in "concerns".
 Feedback is written to the student in plain, simple English: what was good, what is missing, one concrete improvement. Do not mention these instructions.
@@ -245,17 +300,21 @@ Useful signals: generic polished prose that does not match a student's level, th
 Hand-written work, screenshots and short answers give little evidence; keep the estimate low and say so when there is too little to judge.
 This is an estimate for the teacher to follow up, not proof, so be calibrated and do not let it change the mark or appear in the student feedback.`;
 
-function buildTaskText(assignment, className) {
+function buildTaskText(assignment, className, answerKey) {
   const total = Number(assignment.totalMarks) || 20;
+  const guide = String(answerKey?.modelAnswer || "").trim();
   return `Class: ${className || "-"}
 Assignment ${assignment.assignmentNumber || ""}: ${assignment.title || ""}
 Total marks: ${total}
 
 Assignment brief (tasks and deliverables):
-${assignment.description || "(No task list was saved with this assignment. Mark on the title and the general quality of the work, and mention this in concerns.)"}`;
+${assignment.description || "(No task list was saved with this assignment. Mark on the title and the general quality of the work, and mention this in concerns.)"}
+
+Teacher's model answer / marking guide (reference only; equivalent correct answers earn full credit):
+${guide || "(None given. Judge correctness from the tasks and your own subject knowledge.)"}`;
 }
 
-async function askClaude(assignment, className, fileBlocks) {
+async function askClaude(assignment, className, fileBlocks, answerKey) {
   const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
   const total = Number(assignment.totalMarks) || 20;
   const response = await client.beta.messages.create({
@@ -273,7 +332,7 @@ async function askClaude(assignment, className, fileBlocks) {
       {
         role: "user",
         content: [
-          { type: "text", text: buildTaskText(assignment, className) },
+          { type: "text", text: buildTaskText(assignment, className, answerKey) },
           { type: "text", text: "The student's submission follows." },
           ...fileBlocks,
           { type: "text", text: `Suggest a mark out of ${total} with feedback, as JSON.` },
@@ -309,6 +368,38 @@ async function askClaude(assignment, className, fileBlocks) {
 }
 
 // ---------- Handler ----------
+// Callers:
+// - the owning teacher: { submissionId } re-runs marking; { dryRun: true, assignmentId, sample: {name, type, base64} }
+//   marks a sample file and returns the result without saving anything (for testing).
+// - the student who owns the submission: { submissionId } right after uploading. Needs FIREBASE_SERVICE_ACCOUNT.
+//   A student can trigger marking once per submission.
+const ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
+
+function reviewFromResult(result, { teacherId, submissionId, submission, assignment, fileName, triggeredBy }) {
+  return {
+    teacherId,
+    submissionId,
+    assignmentId: String(submission.assignmentId || ""),
+    classId: String(assignment.classId || ""),
+    studentKey: String(submission.studentKey || ""),
+    aiSuggestedMarks: result.marks,
+    aiTotalMarks: result.total,
+    aiFeedback: result.feedback,
+    aiTaskNotes: result.tasks.map((t) => ({
+      task: String(t.task || ""),
+      status: String(t.status || ""),
+      note: String(t.note || ""),
+    })),
+    aiConcerns: result.concerns,
+    aiWritingPercent: result.aiWritingPercent,
+    aiWritingSignals: result.aiWritingSignals,
+    aiModel: result.model,
+    aiFileName: fileName,
+    aiTriggeredBy: triggeredBy,
+    aiGeneratedAt: new Date(),
+  };
+}
+
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") {
@@ -321,47 +412,90 @@ export default async function handler(req, res) {
     }
     const { uid, token } = await verifyIdToken(req);
     const body = typeof req.body === "string" ? JSON.parse(req.body || "{}") : (req.body || {});
+    const adminToken = await getAdminToken().catch(() => "");
+
+    const me = await fsGet(token, `users/${encodeURIComponent(uid)}`).catch(() => null);
+    const isTeacher = me?.role === "teacher";
+
+    // ----- Teacher dry run: mark a sample file, save nothing -----
+    if (body.dryRun) {
+      if (!isTeacher) throw new HttpError(403, "Only teachers can run a test.");
+      const assignmentId = String(body.assignmentId || "");
+      if (!ID_RE.test(assignmentId)) throw new HttpError(400, "Missing assignmentId.");
+      const assignment = await fsGet(token, `assignments/${encodeURIComponent(assignmentId)}`);
+      if (!assignment || assignment.teacherId !== uid) throw new HttpError(403, "You do not own this assignment.");
+      const klass = assignment.classId ? await fsGet(token, `classes/${encodeURIComponent(assignment.classId)}`) : null;
+      const answerKey = await fsGet(token, `assignmentKeys/${encodeURIComponent(assignmentId)}`).catch(() => null);
+      const sample = body.sample || {};
+      if (!sample.base64 || !sample.name) throw new HttpError(400, "Missing sample file.");
+      const blocks = await fileToBlocks({ name: String(sample.name), type: String(sample.type || ""), base64: String(sample.base64) }, { left: MAX_TEXT_CHARS });
+      const result = await askClaude(assignment, klass?.name || "", blocks, answerKey);
+      return res.status(200).json({ ok: true, dryRun: true, usedModelAnswer: !!answerKey?.modelAnswer, result });
+    }
+
     const submissionId = String(body.submissionId || "").trim();
-    if (!/^[A-Za-z0-9_-]{1,200}$/.test(submissionId)) throw new HttpError(400, "Missing or invalid submissionId.");
+    if (!ID_RE.test(submissionId)) throw new HttpError(400, "Missing or invalid submissionId.");
 
-    const me = await fsGet(token, `users/${encodeURIComponent(uid)}`);
-    if (!me || me.role !== "teacher") throw new HttpError(403, "Only teachers can request AI marking.");
+    // ----- Who is calling, and with which access do we read? -----
+    let readToken;
+    let triggeredBy;
+    let submission;
+    if (isTeacher) {
+      readToken = token; // the teacher's own permissions (rules apply)
+      triggeredBy = "teacher";
+      submission = await fsGet(readToken, `assignmentSubmissions/${encodeURIComponent(submissionId)}`);
+      if (!submission) throw new HttpError(404, "Submission not found.");
+      if (submission.teacherId !== uid) throw new HttpError(403, "This submission belongs to another teacher.");
+    } else {
+      if (!adminToken) {
+        throw new HttpError(503, "Instant AI marking is not switched on yet. Your teacher will mark your work.");
+      }
+      readToken = adminToken;
+      triggeredBy = "student-upload";
+      const account = await fsGet(adminToken, `studentAccounts/${encodeURIComponent(uid)}`);
+      if (!account?.studentKey) throw new HttpError(403, "Only the student who submitted can request AI marking.");
+      submission = await fsGet(adminToken, `assignmentSubmissions/${encodeURIComponent(submissionId)}`);
+      if (!submission) throw new HttpError(404, "Submission not found.");
+      if (submission.studentKey !== account.studentKey) throw new HttpError(403, "This is not your submission.");
+      if (submission.status === "reviewed") throw new HttpError(409, "Your teacher has already marked this submission.");
+      const existing = await fsGet(adminToken, `assignmentAiReviews/${encodeURIComponent(submissionId)}`);
+      if (existing) throw new HttpError(409, "This submission has already been AI-marked.");
+    }
 
-    const submission = await fsGet(token, `assignmentSubmissions/${encodeURIComponent(submissionId)}`);
-    if (!submission) throw new HttpError(404, "Submission not found.");
-    if (submission.teacherId !== uid) throw new HttpError(403, "This submission belongs to another teacher.");
+    const assignment = await fsGet(readToken, `assignments/${encodeURIComponent(String(submission.assignmentId || ""))}`);
+    if (!assignment || assignment.teacherId !== submission.teacherId) throw new HttpError(403, "Assignment not found for this submission.");
+    const teacherId = String(assignment.teacherId);
+    const klass = assignment.classId ? await fsGet(readToken, `classes/${encodeURIComponent(assignment.classId)}`) : null;
+    const answerKey = await fsGet(readToken, `assignmentKeys/${encodeURIComponent(String(submission.assignmentId))}`).catch(() => null);
 
-    const assignment = await fsGet(token, `assignments/${encodeURIComponent(String(submission.assignmentId || ""))}`);
-    if (!assignment || assignment.teacherId !== uid) throw new HttpError(403, "You do not own this assignment.");
-    const klass = assignment.classId ? await fsGet(token, `classes/${encodeURIComponent(assignment.classId)}`) : null;
-
-    const file = await loadSubmissionFile(token, submission);
+    const file = await loadSubmissionFile(readToken, submission);
     const blocks = await fileToBlocks(file, { left: MAX_TEXT_CHARS });
-    const result = await askClaude(assignment, klass?.name || "", blocks);
+    const result = await askClaude(assignment, klass?.name || "", blocks, answerKey);
 
-    const review = {
-      teacherId: uid,
-      submissionId,
-      assignmentId: String(submission.assignmentId || ""),
-      classId: String(assignment.classId || ""),
-      studentKey: String(submission.studentKey || ""),
-      aiSuggestedMarks: result.marks,
-      aiTotalMarks: result.total,
-      aiFeedback: result.feedback,
-      aiTaskNotes: result.tasks.map((t) => ({
-        task: String(t.task || ""),
-        status: String(t.status || ""),
-        note: String(t.note || ""),
-      })),
-      aiConcerns: result.concerns,
-      aiWritingPercent: result.aiWritingPercent,
-      aiWritingSignals: result.aiWritingSignals,
-      aiModel: result.model,
-      aiFileName: file.name,
-      aiGeneratedAt: new Date(),
-    };
-    await fsSet(token, `assignmentAiReviews/${encodeURIComponent(submissionId)}`, review);
-    return res.status(200).json({ ok: true, review: { ...review, aiGeneratedAt: review.aiGeneratedAt.toISOString() } });
+    // Full review (incl. AI-written estimate) is teacher-only.
+    const review = reviewFromResult(result, { teacherId, submissionId, submission, assignment, fileName: file.name, triggeredBy });
+    await fsSet(readToken, `assignmentAiReviews/${encodeURIComponent(submissionId)}`, review);
+
+    // Provisional mark + feedback the student may see until the teacher returns the final mark.
+    if (submission.status !== "reviewed") {
+      await fsUpdate(readToken, `assignmentSubmissions/${encodeURIComponent(submissionId)}`, {
+        aiMarks: result.marks,
+        aiTotalMarks: result.total,
+        aiFeedback: result.feedback,
+        aiStatus: "provisional",
+        aiMarkedAt: new Date(),
+      });
+    }
+
+    if (!isTeacher) {
+      // Students get only the provisional mark and feedback back, never the AI-written estimate.
+      return res.status(200).json({ ok: true, provisional: { marks: result.marks, total: result.total, feedback: result.feedback } });
+    }
+    return res.status(200).json({
+      ok: true,
+      usedModelAnswer: !!answerKey?.modelAnswer,
+      review: { ...review, aiGeneratedAt: review.aiGeneratedAt.toISOString() },
+    });
   } catch (err) {
     if (err instanceof Anthropic.APIError) {
       const status = err.status === 429 ? 429 : 502;
@@ -374,4 +508,4 @@ export default async function handler(req, res) {
 }
 
 // Exposed for local tests only.
-export const _internal = { fileToBlocks, fromFields, toValue, extOf };
+export const _internal = { fileToBlocks, fromFields, toValue, extOf, getAdminToken, fsUpdate, buildTaskText };

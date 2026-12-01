@@ -2,6 +2,7 @@ import { requireStudentSession, logoutStudent, changeStudentPassword } from "./a
 import { EVALUATION_SECTIONS, BADGE_RULES, POINTS } from "./constants.js";
 import { qs, qsa, fmtDate, escapeHtml, formatFileSize, withLectureSequence } from "./utils.js";
 import {
+  auth,
   db,
   storage,
   serverTimestamp,
@@ -690,6 +691,27 @@ async function loadAssignments() {
   renderMyClasses();
 }
 
+// Ask the server to AI-mark a fresh submission. Best effort: if instant marking is off or fails,
+// the teacher still marks it, so the student just sees "Waiting for marking".
+async function requestInstantAiMark(submissionId) {
+  state.aiMarkingInProgress = { ...(state.aiMarkingInProgress || {}), [submissionId]: true };
+  renderAssignments();
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (!token) return;
+    await fetch("/api/grade", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ submissionId }),
+    });
+  } catch {
+    // ignore: the teacher will mark it
+  } finally {
+    delete state.aiMarkingInProgress[submissionId];
+    await loadAssignments();
+  }
+}
+
 function renderAssignments() {
   const classId = qs("#assignmentClassFilter").value;
   const rows = state.assignments.filter((a) => !classId || a.classId === classId);
@@ -699,13 +721,27 @@ function renderAssignments() {
     const className = state.classes.find((c) => c.id === a.classId)?.name || a.classId;
     const total = Number(a.totalMarks) || 0;
     const returned = submitted && submitted.status === "reviewed" && submitted.grade !== undefined && submitted.grade !== null;
-    const gradeText = returned ? `${escapeHtml(String(submitted.grade))}${total ? ` / ${total}` : ""}` : "Not marked yet";
+    const provisional = submitted && !returned && submitted.aiStatus === "provisional" && submitted.aiMarks !== undefined;
+    const marking = submitted && state.aiMarkingInProgress?.[submitted.id];
+    const outOf = (n) => `${escapeHtml(String(n))}${total ? ` / ${total}` : ""}`;
     return `<article class="item">
       <h4>${escapeHtml(a.title)} (A${a.assignmentNumber})</h4>
       <p class="meta">${escapeHtml(className)} | Deadline: ${fmtDate(a.deadline)}${total ? ` | Marks: ${total}` : ""}</p>
       ${a.description ? `<details><summary>Tasks and what to submit</summary><div class="assignment-brief">${escapeHtml(a.description).replace(/\n/g, "<br>")}</div></details>` : ""}
-      ${submitted ? `<p class="ok">Submitted (${fmtDate(submitted.submittedAt)}) | Grade: ${gradeText}</p>
-        ${returned && submitted.feedback ? `<p class="meta"><strong>Feedback:</strong> ${escapeHtml(submitted.feedback)}</p>` : ""}` : `
+      ${submitted ? `<p class="ok">Submitted (${fmtDate(submitted.submittedAt)})</p>
+        ${returned ? `<div class="mark-box mark-final">
+            <div class="mark-head"><span class="mark-label">Final mark</span><span class="mark-tag">Checked by teacher</span></div>
+            <div class="mark-value">${outOf(submitted.grade)}</div>
+            ${submitted.feedback ? `<p><strong>Feedback:</strong> ${escapeHtml(submitted.feedback)}</p>` : ""}
+          </div>` : ""}
+        ${provisional ? `<div class="mark-box mark-ai">
+            <div class="mark-head"><span class="mark-label">AI mark (provisional)</span><span class="mark-tag">Not final</span></div>
+            <div class="mark-value">${outOf(submitted.aiMarks)}</div>
+            ${submitted.aiFeedback ? `<p><strong>AI feedback:</strong> ${escapeHtml(submitted.aiFeedback)}</p>` : ""}
+            <p class="mark-note">This mark was given by AI (Claude). Your teacher will review it and may change it. The final mark appears here once your teacher returns it.</p>
+          </div>` : ""}
+        ${marking ? `<p class="meta"><i class="bi bi-hourglass-split" aria-hidden="true"></i> AI is checking your work. This can take a minute...</p>` : ""}
+        ${!returned && !provisional && !marking ? `<p class="meta">Waiting for marking.</p>` : ""}` : `
         <input data-ass-file="${a.id}" type="file" />
         <button data-ass-submit="${a.id}" type="button">Upload Assignment</button>
       `}
@@ -783,6 +819,7 @@ function renderAssignments() {
       btn.textContent = "Done";
       await loadAssignments();
       await loadGamification();
+      requestInstantAiMark(subId);
     } catch (err) {
       alert(`Assignment upload failed: ${err.message || "Unknown error"}`);
     } finally {

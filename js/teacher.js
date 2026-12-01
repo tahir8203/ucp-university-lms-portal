@@ -50,6 +50,7 @@ const state = {
   helpingMaterials: [],
   helpingLoadError: "",
   aiReviews: {},
+  assignmentKeys: {},
   quizLibClass: "",
   quizLibItem: "",
   aiReviewsError: "",
@@ -1567,6 +1568,15 @@ function renderQuizzes() {
 }
 
 // ---------- AI marking (suggestions live in assignmentAiReviews, readable by the owning teacher only) ----------
+async function loadAssignmentKeys() {
+  try {
+    const snap = await getDocs(query(collection(db, "assignmentKeys"), where("teacherId", "==", state.me.uid)));
+    state.assignmentKeys = Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
+  } catch {
+    state.assignmentKeys = {};
+  }
+}
+
 async function loadAiReviews() {
   try {
     const snap = await getDocs(query(collection(db, "assignmentAiReviews"), where("teacherId", "==", state.me.uid)));
@@ -1630,7 +1640,7 @@ async function renderAssignments() {
   ]);
   const submissions = submissionsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const enrollments = enrollmentSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  await loadAiReviews();
+  await Promise.all([loadAiReviews(), loadAssignmentKeys()]);
   renderAssignmentClassFilterControls(submissions, enrollments);
   const listEl = qs("#assignmentsList");
   const a = state.assignments.find((x) => x.id === state.assignmentNumberFilter);
@@ -1662,7 +1672,9 @@ async function renderAssignments() {
     const feedbackValue = returned ? (s.feedback || "") : (ai ? ai.aiFeedback || "" : (s.feedback || ""));
     const statusBadge = returned
       ? "<span class='status-badge tone-green'>Returned</span>"
-      : (ai ? "<span class='status-badge tone-blue'>AI suggested</span>" : "<span class='status-badge tone-amber'>To mark</span>");
+      : (s.aiStatus === "provisional"
+        ? "<span class='status-badge tone-blue' title='The student can see this AI mark as provisional until you return the final mark.'>AI marked · provisional</span>"
+        : (ai ? "<span class='status-badge tone-blue'>AI suggested</span>" : "<span class='status-badge tone-amber'>To mark</span>"));
     const href = s.fileUrl || (s.fileId ? `./file.html?id=${encodeURIComponent(s.fileId)}&name=${encodeURIComponent(s.fileName || "download")}` : "#");
     return `<tr>
       <td><strong>${escapeHtml(s.studentName)}</strong><br><span class="meta">${escapeHtml(s.studentRollNo || "")}</span><br><span class="meta small">${fmtDate(s.submittedAt)}</span></td>
@@ -1698,6 +1710,12 @@ async function renderAssignments() {
       { label: "Returned", value: returnedCount, tone: "green" },
     ])}
     ${a.description ? `<details class="ws-section"><summary>Tasks and what to submit</summary><div class="assignment-brief">${escapeHtml(a.description).replace(/\n/g, "<br>")}</div></details>` : ""}
+    <details class="ws-section">
+      <summary>Model answer / marking guide <span class="status-badge ${state.assignmentKeys[a.id]?.modelAnswer ? "tone-green" : "tone-amber"}">${state.assignmentKeys[a.id]?.modelAnswer ? "Added" : "Not added"}</span> <span class="meta">teacher only</span></summary>
+      <p class="meta small">AI uses this as the reference for marking. Students who answer correctly in their own words or from other sources still get full credit.</p>
+      <textarea data-model-answer="${a.id}" rows="8" class="ws-textarea" placeholder="Key points, expected outputs, marks per task">${escapeHtml(state.assignmentKeys[a.id]?.modelAnswer || "")}</textarea>
+      <div class="ws-form-actions"><button type="button" class="ws-btn ws-btn-primary" data-save-model-answer="${a.id}"><i class="bi bi-save" aria-hidden="true"></i> Save model answer</button></div>
+    </details>
     <h4 class="ws-section-title">Submissions</h4>
     ${subs.length
       ? `<div class="table-wrap ws-table"><table><thead><tr><th>Student</th><th>File</th><th>Status</th><th>AI suggestion</th><th title="Claude's estimate of how much of the work looks AI-generated. An indicator, not proof.">AI-written estimate</th><th>Mark</th><th>Feedback to student</th><th></th></tr></thead><tbody>${reviewRows}</tbody></table></div>`
@@ -3024,6 +3042,28 @@ function wireDynamicEvents() {
     });
   });
 
+  qsa("[data-save-model-answer]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const assignmentId = btn.dataset.saveModelAnswer;
+      const text = qs(`[data-model-answer="${assignmentId}"]`)?.value.trim() || "";
+      btn.disabled = true;
+      try {
+        await setDoc(doc(db, "assignmentKeys", assignmentId), {
+          teacherId: state.me.uid,
+          assignmentId,
+          modelAnswer: text,
+          updatedAt: serverTimestamp(),
+        });
+        state.assignmentKeys[assignmentId] = { teacherId: state.me.uid, assignmentId, modelAnswer: text };
+        btn.innerHTML = '<i class="bi bi-check2" aria-hidden="true"></i> Saved';
+      } catch (err) {
+        alert(err.message || "Could not save the model answer.");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
   qsa("[data-ai-grade]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.aiGrade;
@@ -3151,6 +3191,7 @@ function wireDynamicEvents() {
         await deleteDoc(doc(db, "assignmentSubmissions", s.id));
       }
 
+      await deleteDoc(doc(db, "assignmentKeys", assignmentId)).catch(() => {});
       await deleteDoc(doc(db, "assignments", assignmentId));
       await refreshData();
     });
@@ -3180,6 +3221,15 @@ async function initAssignmentCreate() {
       deadline: new Date(qs("#assignmentDeadline").value).toISOString(),
       createdAt: serverTimestamp(),
     });
+    const modelAnswer = qs("#assignmentModelAnswer")?.value.trim() || "";
+    if (modelAnswer) {
+      await setDoc(doc(db, "assignmentKeys", created.id), {
+        teacherId: state.me.uid,
+        assignmentId: created.id,
+        modelAnswer,
+        updatedAt: serverTimestamp(),
+      });
+    }
     state.assignmentClassFilter = qs("#assignmentClassId").value;
     state.assignmentNumberFilter = created.id;
     e.target.reset();

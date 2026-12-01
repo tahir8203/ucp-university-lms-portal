@@ -66,6 +66,11 @@ service cloud.firestore {
         && get(docPath("assignments", assignmentId)).data.teacherId == request.auth.uid;
     }
 
+    // Fields on a submission that only the teacher or the marking function may set.
+    function markFields() {
+      return ["grade", "feedback", "reviewedAt", "aiMarks", "aiTotalMarks", "aiFeedback", "aiStatus", "aiMarkedAt"];
+    }
+
     function teacherOwnsPayloadModule(fileId, moduleName) {
       return isTeacher()
         && exists(docPath("filePayloads", fileId))
@@ -196,9 +201,16 @@ service cloud.firestore {
       allow write: if isStudent() || isStaff();
     }
 
+    // Model answers / marking guides: owning teacher only (the AI marking function reads them server-side).
+    match /assignmentKeys/{assignmentId} {
+      allow read, delete: if ownsTeacherDoc();
+      allow create, update: if setsOwnTeacherId() && teacherOwnsAssignment(assignmentId);
+    }
+
     match /assignmentSubmissions/{submissionId} {
       allow read: if ownsTeacherDoc() || isMyKey(resource.data.studentKey);
       allow create: if isMyKey(request.resource.data.studentKey)
+        && !request.resource.data.keys().hasAny(markFields())
         && request.resource.data.assignmentId is string
         && ((request.resource.data.fileUrl is string) || (request.resource.data.fileId is string))
         && exists(docPath("assignments", request.resource.data.assignmentId))
@@ -211,6 +223,7 @@ service cloud.firestore {
           && request.resource.data.classId == resource.data.classId
           && request.resource.data.teacherId == resource.data.teacherId
           && ((request.resource.data.fileUrl is string) || (request.resource.data.fileId is string))
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(markFields())
         );
       allow delete: if ownsTeacherDoc();
     }
