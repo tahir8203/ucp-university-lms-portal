@@ -928,7 +928,13 @@ p.danger, .danger.small { color: var(--danger, #b42318); }
 .ws-table table { min-width: 1080px; }
 .ws-table td { vertical-align: top; }
 .ws-table td.nowrap { white-space: nowrap; }
-.ws-link { display: inline-flex; gap: 6px; align-items: center; max-width: 200px; overflow-wrap: anywhere; }
+.ws-link { display: inline-flex; gap: 6px; align-items: flex-start; max-width: 200px; word-break: break-word; }
+.ws-table th, .ws-table td { min-width: 110px; }
+.ws-table td:nth-child(1) { min-width: 150px; }
+.ws-table td:nth-child(2) { min-width: 170px; }
+.ws-table td:nth-child(4) { min-width: 230px; }
+.ws-table td:nth-child(5) { min-width: 150px; }
+.ws-table td:nth-child(7) { min-width: 240px; }
 
 .name-grid { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px 16px; }
 .name-grid li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 0.88rem; }
