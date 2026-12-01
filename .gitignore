@@ -5,3 +5,4 @@ dist/
 *.apk
 *.aab
 .DS_Store
+rosters/

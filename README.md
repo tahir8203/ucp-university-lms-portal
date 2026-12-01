@@ -162,14 +162,19 @@ Supported roll header names: `rollNo`, `roll_no`, `roll`, `roll number`.
 - questionStats: `[{correct, total}]`
 
 ### `assignments/{assignmentId}`
-- teacherId, classId, assignmentNumber (1-4), title, deadline, createdAt
+- teacherId, classId, assignmentNumber (1-4), title, description (tasks + deliverables), totalMarks, deadline, createdAt
 
 ### `assignmentSubmissions/{assignmentId_studentKey}`
 - assignmentId, classId, teacherId
 - studentKey, studentName, studentRollNo
 - fileName, fileUrl?, filePath?, fileId?
 - status, submittedAt
-- optional review fields: grade, feedback, reviewedAt
+- optional review fields: grade, feedback, reviewedAt (the final mark; only written when the teacher clicks Return)
+
+### `assignmentAiReviews/{submissionId}` (teacher-only)
+- teacherId, submissionId, assignmentId, classId, studentKey
+- aiSuggestedMarks, aiTotalMarks, aiFeedback, aiTaskNotes[{task, status, note}], aiConcerns, aiModel, aiFileName, aiGeneratedAt
+- written by `api/grade.js`; students cannot read this collection
 
 ### `filePayloads/{fileId}`
 - fileId, name, type, size, chunkCount, context, createdAt
@@ -211,6 +216,15 @@ Supported roll header names: `rollNo`, `roll_no`, `roll`, `roll number`.
 - classId, className
 - studentKey, studentName, studentRollNo
 - issuedAt
+
+## AI Marking (Vercel function)
+
+`api/grade.js` suggests a mark and feedback for one assignment submission using Claude (`claude-opus-5-5`).
+
+- Set `ANTHROPIC_API_KEY` in Vercel: Project → Settings → Environment Variables (Production), then redeploy.
+- The browser sends the teacher's Firebase ID token; the function verifies it, checks the caller is the teacher who owns the assignment, and reads/writes Firestore through the REST API as that teacher (rules still apply, no service account needed).
+- Supported uploads: PDF (sent as a document), images, .docx (text extracted), code/text files, and ZIPs of those (build folders skipped).
+- The suggestion goes to `assignmentAiReviews`; the student sees nothing until the teacher edits/accepts it and clicks **Return to student**.
 
 ## Module Coverage
 

@@ -215,6 +215,16 @@ service cloud.firestore {
       allow delete: if ownsTeacherDoc();
     }
 
+    // AI-suggested marks: written by /api/grade as the owning teacher, never readable by students.
+    // The final mark the student sees stays on assignmentSubmissions.grade.
+    match /assignmentAiReviews/{submissionId} {
+      allow read, delete: if ownsTeacherDoc();
+      allow create, update: if setsOwnTeacherId()
+        && request.resource.data.submissionId == submissionId
+        && exists(docPath("assignmentSubmissions", submissionId))
+        && get(docPath("assignmentSubmissions", submissionId)).data.teacherId == request.auth.uid;
+    }
+
     match /discussionThreads/{threadId} {
       allow read: if signedIn();
       allow create: if request.resource.data.classId is string

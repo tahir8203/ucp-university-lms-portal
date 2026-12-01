@@ -845,3 +845,10 @@ form button[type="submit"]:hover,
 .has-shell .dashboard-tabs-shell,
 .has-shell .portal-tab-content { grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .has-shell .tab-pane, .has-shell .card { min-width: 0; }
+
+/* Assignment brief + AI marking */
+.assignment-brief { white-space: normal; line-height: 1.5; padding: 6px 0; }
+p.danger, .danger.small { color: var(--danger, #b42318); }
+.small { font-size: 0.85em; }
+#assignmentsList textarea[data-feedback] { min-width: 220px; width: 100%; }
+#assignmentsList input[data-grade] { width: 70px; }

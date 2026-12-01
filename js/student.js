@@ -697,10 +697,15 @@ function renderAssignments() {
     const subId = `${a.id}_${keyForDoc(state.student.key)}`;
     const submitted = state.submissions.find((s) => s.id === subId);
     const className = state.classes.find((c) => c.id === a.classId)?.name || a.classId;
+    const total = Number(a.totalMarks) || 0;
+    const returned = submitted && submitted.status === "reviewed" && submitted.grade !== undefined && submitted.grade !== null;
+    const gradeText = returned ? `${escapeHtml(String(submitted.grade))}${total ? ` / ${total}` : ""}` : "Not marked yet";
     return `<article class="item">
       <h4>${escapeHtml(a.title)} (A${a.assignmentNumber})</h4>
-      <p class="meta">${escapeHtml(className)} | Deadline: ${fmtDate(a.deadline)}</p>
-      ${submitted ? `<p class="ok">Submitted (${fmtDate(submitted.submittedAt)}) | Grade: ${submitted.grade ?? "-"}</p>` : `
+      <p class="meta">${escapeHtml(className)} | Deadline: ${fmtDate(a.deadline)}${total ? ` | Marks: ${total}` : ""}</p>
+      ${a.description ? `<details><summary>Tasks and what to submit</summary><div class="assignment-brief">${escapeHtml(a.description).replace(/\n/g, "<br>")}</div></details>` : ""}
+      ${submitted ? `<p class="ok">Submitted (${fmtDate(submitted.submittedAt)}) | Grade: ${gradeText}</p>
+        ${returned && submitted.feedback ? `<p class="meta"><strong>Feedback:</strong> ${escapeHtml(submitted.feedback)}</p>` : ""}` : `
         <input data-ass-file="${a.id}" type="file" />
         <button data-ass-submit="${a.id}" type="button">Upload Assignment</button>
       `}

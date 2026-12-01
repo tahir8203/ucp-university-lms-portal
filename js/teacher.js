@@ -1,6 +1,7 @@
 import { requireStaffRole, logoutStaff, provisionStudentAccount, studentIdFromRoll } from "./auth.js";
 import { parseCSV, qs, qsa, fmtDate, escapeHtml, studentKey, formatFileSize, withLectureSequence } from "./utils.js";
 import {
+  auth,
   db,
   storage,
   serverTimestamp,
@@ -48,6 +49,8 @@ const state = {
   lastEnrollCredentials: [],
   helpingMaterials: [],
   helpingLoadError: "",
+  aiReviews: {},
+  aiReviewsError: "",
 };
 
 const MAX_LECTURE_FILE_BYTES = 10 * 1024 * 1024;
@@ -1432,6 +1435,51 @@ function renderQuizzes() {
     .join("") || "<p>No published/saved quizzes yet.</p>";
 }
 
+// ---------- AI marking (suggestions live in assignmentAiReviews, readable by the owning teacher only) ----------
+async function loadAiReviews() {
+  try {
+    const snap = await getDocs(query(collection(db, "assignmentAiReviews"), where("teacherId", "==", state.me.uid)));
+    state.aiReviews = Object.fromEntries(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+    state.aiReviewsError = "";
+  } catch (err) {
+    state.aiReviews = {};
+    state.aiReviewsError = err.message || "AI suggestions could not be loaded.";
+  }
+}
+
+function aiCellHtml(submission, ai, total) {
+  if (!submission.fileId) return "<span class='meta'>Not available for this upload</span>";
+  if (!ai) {
+    return `<button data-ai-grade="${submission.id}" type="button">AI suggest</button>`;
+  }
+  const statusIcon = { done: "✓", partly: "~", missing: "✗" };
+  const notes = (ai.aiTaskNotes || [])
+    .map((t) => `<li>${statusIcon[t.status] || "•"} ${escapeHtml(t.task)}${t.note ? ` — <span class="meta">${escapeHtml(t.note)}</span>` : ""}</li>`)
+    .join("");
+  return `<strong>${escapeHtml(String(ai.aiSuggestedMarks))} / ${escapeHtml(String(ai.aiTotalMarks || total))}</strong>
+    ${ai.aiConcerns ? `<p class="danger small">Check: ${escapeHtml(ai.aiConcerns)}</p>` : ""}
+    ${notes ? `<details><summary>Task notes</summary><ul class="small">${notes}</ul></details>` : ""}
+    <button data-ai-grade="${submission.id}" type="button" class="btn-soft small" title="Ask Claude again">Re-run</button>`;
+}
+
+async function requestAiGrade(submissionId) {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error("You are signed out. Reload the page and sign in again.");
+  const res = await fetch("/api/grade", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ submissionId }),
+  });
+  let body = {};
+  try {
+    body = await res.json();
+  } catch {
+    // non-JSON error page
+  }
+  if (!res.ok) throw new Error(body.error || `AI marking failed (HTTP ${res.status}).`);
+  return body.review;
+}
+
 async function renderAssignments() {
   const [submissionsSnap, enrollmentSnap] = await Promise.all([
     getDocs(query(collection(db, "assignmentSubmissions"), where("teacherId", "==", state.me.uid))),
@@ -1439,6 +1487,7 @@ async function renderAssignments() {
   ]);
   const submissions = submissionsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const enrollments = enrollmentSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  await loadAiReviews();
   renderAssignmentClassFilterControls();
   const rows = state.assignments
     .filter((a) => !state.assignmentClassFilter || a.classId === state.assignmentClassFilter)
@@ -1453,25 +1502,38 @@ async function renderAssignments() {
       const unsubmitted = classEnrollments.filter((e) => !submittedKeys.has(studentKey(e.rollNo, e.studentName)));
       const notSubmittedCount = unsubmitted.length;
       const downloadableCount = subs.filter((s) => s.fileUrl || s.fileId).length;
+      const total = Number(a.totalMarks) || 20;
+      const needAi = subs.filter((s) => s.fileId && s.status !== "reviewed" && !state.aiReviews[s.id]).length;
       const notSubmittedRows = unsubmitted
         .sort((x, y) => String(x.rollNo || "").localeCompare(String(y.rollNo || "")))
         .map((e) => `<li>${escapeHtml(e.studentName)} (${escapeHtml(e.rollNo)})</li>`)
         .join("");
       const reviewRows = subs
-        .map((s) => `<tr>
-          <td>${escapeHtml(s.studentName)}</td>
+        .sort((x, y) => String(x.studentRollNo || "").localeCompare(String(y.studentRollNo || "")))
+        .map((s) => {
+          const ai = state.aiReviews[s.id];
+          const returned = s.status === "reviewed";
+          // Before the mark is returned, prefill the editable fields with the AI suggestion.
+          const gradeValue = returned ? (s.grade ?? "") : (ai ? ai.aiSuggestedMarks : (s.grade ?? ""));
+          const feedbackValue = returned ? (s.feedback || "") : (ai ? ai.aiFeedback || "" : (s.feedback || ""));
+          return `<tr>
+          <td>${escapeHtml(s.studentName)}<br><span class="meta">${escapeHtml(s.studentRollNo || "")}</span></td>
           <td><a href="${s.fileUrl || (s.fileId ? `./file.html?id=${encodeURIComponent(s.fileId)}&name=${encodeURIComponent(s.fileName || "download")}` : "#")}" target="_blank" rel="noopener">Download</a></td>
-          <td>${escapeHtml(s.status || "submitted")}</td>
-          <td><input data-grade="${s.id}" type="number" min="0" max="100" value="${s.grade ?? ""}" /></td>
-          <td><input data-feedback="${s.id}" value="${escapeHtml(s.feedback || "")}" /></td>
-          <td><button data-save-review="${s.id}" type="button">Save</button></td>
-        </tr>`)
+          <td>${returned ? "Returned" : (ai ? "AI suggested" : escapeHtml(s.status || "submitted"))}</td>
+          <td>${aiCellHtml(s, ai, total)}</td>
+          <td><input data-grade="${s.id}" data-total="${total}" type="number" min="0" max="${total}" step="0.5" value="${escapeHtml(String(gradeValue))}" /> / ${total}</td>
+          <td><textarea data-feedback="${s.id}" rows="3">${escapeHtml(feedbackValue)}</textarea></td>
+          <td><button data-save-review="${s.id}" type="button">${returned ? "Update" : "Return to student"}</button></td>
+        </tr>`;
+        })
         .join("");
       return `<article class="item">
         <h4>${escapeHtml(a.title)} (A${a.assignmentNumber})</h4>
-        <p class="meta">${escapeHtml(className)} | Deadline: ${fmtDate(a.deadline)}</p>
+        <p class="meta">${escapeHtml(className)} | Deadline: ${fmtDate(a.deadline)} | Marks: ${total}</p>
         <p class="meta">Summary: ${submittedCount}/${classEnrollments.length} submitted | ${notSubmittedCount} not submitted</p>
+        ${a.description ? `<details><summary>Tasks</summary><div class="assignment-brief">${escapeHtml(a.description).replace(/\n/g, "<br>")}</div></details>` : ""}
         <div class="inline-actions">
+          <button data-ai-grade-all="${a.id}" type="button" ${needAi ? "" : "disabled"} title="Claude suggests a mark and feedback. Nothing reaches students until you click Return.">AI-mark new submissions (${needAi})</button>
           <button data-bulk-download-assignment="${a.id}" type="button" ${downloadableCount ? "" : "disabled"}>Bulk Download Submissions (${downloadableCount})</button>
           <button data-del-assignment="${a.id}" type="button">Delete Assignment</button>
         </div>
@@ -1479,7 +1541,7 @@ async function renderAssignments() {
           <summary>Not submitted students (${notSubmittedCount})</summary>
           ${notSubmittedRows ? `<ul>${notSubmittedRows}</ul>` : "<p class='ok'>Everyone enrolled has submitted.</p>"}
         </details>
-        <div class="table-wrap"><table><thead><tr><th>Student</th><th>File</th><th>Status</th><th>Grade</th><th>Feedback</th><th>Action</th></tr></thead><tbody>${reviewRows || "<tr><td colspan='6'>No submissions</td></tr>"}</tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>Student</th><th>File</th><th>Status</th><th>AI suggestion</th><th>Mark</th><th>Feedback</th><th>Action</th></tr></thead><tbody>${reviewRows || "<tr><td colspan='7'>No submissions</td></tr>"}</tbody></table></div>
       </article>`;
     })
     .join("") || "<p>No assignments for selected class.</p>";
@@ -2736,14 +2798,77 @@ function wireDynamicEvents() {
   qsa("[data-save-review]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.saveReview;
-      const grade = Number(qs(`[data-grade="${id}"]`)?.value || 0);
+      const gradeInput = qs(`[data-grade="${id}"]`);
+      const raw = String(gradeInput?.value ?? "").trim();
+      const total = Number(gradeInput?.dataset.total) || 100;
+      const grade = Number(raw);
+      if (raw === "" || !Number.isFinite(grade) || grade < 0 || grade > total) {
+        alert(`Enter a mark between 0 and ${total}.`);
+        return;
+      }
       const feedback = qs(`[data-feedback="${id}"]`)?.value || "";
-      await updateDoc(doc(db, "assignmentSubmissions", id), {
-        grade,
-        feedback,
-        status: "reviewed",
-        reviewedAt: serverTimestamp(),
-      });
+      btn.disabled = true;
+      try {
+        await updateDoc(doc(db, "assignmentSubmissions", id), {
+          grade,
+          feedback,
+          status: "reviewed",
+          reviewedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        btn.disabled = false;
+        alert(err.message || "Could not save the mark.");
+        return;
+      }
+      await renderAssignments();
+      wireDynamicEvents();
+    });
+  });
+
+  qsa("[data-ai-grade]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.aiGrade;
+      const original = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Claude is marking...";
+      try {
+        const review = await requestAiGrade(id);
+        state.aiReviews[id] = review;
+      } catch (err) {
+        alert(err.message);
+        btn.disabled = false;
+        btn.textContent = original;
+        return;
+      }
+      await renderAssignments();
+      wireDynamicEvents();
+    });
+  });
+
+  qsa("[data-ai-grade-all]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const assignmentId = btn.dataset.aiGradeAll;
+      const snap = await getDocs(query(
+        collection(db, "assignmentSubmissions"),
+        where("assignmentId", "==", assignmentId),
+        where("teacherId", "==", state.me.uid)
+      ));
+      const pending = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((s) => s.fileId && s.status !== "reviewed" && !state.aiReviews[s.id]);
+      if (!pending.length) return;
+      if (!confirm(`Ask Claude to suggest marks for ${pending.length} submission(s)? This uses the Anthropic API and can take a minute per file. Students see nothing until you click Return.`)) return;
+      btn.disabled = true;
+      const failures = [];
+      for (let i = 0; i < pending.length; i += 1) {
+        btn.textContent = `Marking ${i + 1}/${pending.length}...`;
+        try {
+          state.aiReviews[pending[i].id] = await requestAiGrade(pending[i].id);
+        } catch (err) {
+          failures.push(`${pending[i].studentName || pending[i].id}: ${err.message}`);
+        }
+      }
+      if (failures.length) alert(`Some submissions could not be AI-marked:\n\n${failures.join("\n")}`);
       await renderAssignments();
       wireDynamicEvents();
     });
@@ -2823,6 +2948,7 @@ function wireDynamicEvents() {
         if (data.fileId) {
           await deleteFirestorePayload(data.fileId).catch(() => {});
         }
+        await deleteDoc(doc(db, "assignmentAiReviews", s.id)).catch(() => {});
         await deleteDoc(doc(db, "assignmentSubmissions", s.id));
       }
 
@@ -2850,6 +2976,8 @@ async function initAssignmentCreate() {
       classId: qs("#assignmentClassId").value,
       assignmentNumber: Number(qs("#assignmentNumber").value),
       title: qs("#assignmentTitle").value.trim(),
+      description: qs("#assignmentDescription")?.value.trim() || "",
+      totalMarks: Math.max(1, Number(qs("#assignmentTotalMarks")?.value) || 20),
       deadline: new Date(qs("#assignmentDeadline").value).toISOString(),
       createdAt: serverTimestamp(),
     });

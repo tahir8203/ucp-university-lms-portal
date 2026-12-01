@@ -11,9 +11,12 @@
     "apk:debug": "cd android && gradlew assembleDebug"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.15.0",
     "@capacitor/android": "^7.0.0",
     "@capacitor/cli": "^7.0.0",
-    "@capacitor/core": "^7.0.0"
-  },
-  "devDependencies": {}
+    "@capacitor/core": "^7.0.0",
+    "jose": "^6.2.19",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.0"
+  }
 }
