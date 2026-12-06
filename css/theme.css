@@ -990,3 +990,6 @@ p.danger, .danger.small { color: var(--danger, #b42318); }
 .ai-content-medium .ai-content-bar span { background: var(--warn); }
 .ai-content-high strong { color: var(--danger); }
 .ai-content-high .ai-content-bar span { background: var(--danger); }
+
+/* ===== Manual enrollment ===== */
+.enroll-subtitle { font-size: 1rem; margin: 18px 0 8px; }

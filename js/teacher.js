@@ -670,7 +670,7 @@ function fillClassSelects() {
   const html = ['<option value="">Select class</option>']
     .concat(state.classes.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}${c.subject ? ` - ${escapeHtml(c.subject)}` : ""} (${escapeHtml(c.semester)})</option>`))
     .join("");
-  ["#enrollClassId", "#lectureClassId", "#helpingClassId", "#quizClassId", "#assignmentClassId", "#announcementClassId", "#quizPreviewClass"].forEach((s) => {
+  ["#enrollClassId", "#manualEnrollClassId", "#lectureClassId", "#helpingClassId", "#quizClassId", "#assignmentClassId", "#announcementClassId", "#quizPreviewClass"].forEach((s) => {
     const el = qs(s);
     if (el) el.innerHTML = html;
   });
@@ -1896,6 +1896,49 @@ function resetQuizEditor() {
   setDraftStatus("");
 }
 
+// Create (or reuse) a student's login and enroll them in one class.
+// Used by both CSV upload and the manual "Add one student" form.
+async function enrollStudentInClass({ classId, rollNo, name, password = "" }) {
+  const cleanRoll = String(rollNo || "").trim();
+  const cleanName = String(name || "").trim().replace(/\s+/g, " ");
+  if (!classId) throw new Error("Select a class first.");
+  if (!cleanRoll || !cleanName) throw new Error("Roll number and name are required.");
+  const selectedClass = state.classes.find((c) => c.id === classId);
+  const studentId = studentIdFromRoll(cleanRoll);
+  await setDoc(doc(db, "students", studentId), {
+    rollNo: cleanRoll,
+    name: cleanName,
+    nameLower: cleanName.toLowerCase(),
+  }, { merge: true });
+  const account = await provisionStudentAccount({
+    studentId,
+    rollNo: cleanRoll,
+    name: cleanName,
+    password: String(password || "").trim(),
+    changedByRole: "teacher",
+    changedById: state.me.uid,
+    mustChangePassword: true,
+  });
+  await setDoc(doc(db, "enrollments", `${classId}_${studentId}`), {
+    classId,
+    className: selectedClass?.name || "",
+    subject: selectedClass?.subject || "",
+    teacherId: state.me.uid,
+    studentId,
+    rollNo: cleanRoll,
+    studentName: cleanName,
+    createdAt: serverTimestamp(),
+  });
+  return {
+    credential: {
+      className: selectedClass?.name || "",
+      studentName: cleanName,
+      rollNo: cleanRoll,
+      password: account.password,
+    },
+  };
+}
+
 function wireStaticEvents() {
   qs("#logoutBtn").addEventListener("click", async () => {
     await logoutStaff();
@@ -1946,6 +1989,44 @@ function wireStaticEvents() {
     }
   });
 
+  qs("#manualEnrollForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const classId = qs("#manualEnrollClassId").value;
+    const rollNo = qs("#manualRollNo").value;
+    const name = qs("#manualName").value;
+    const password = qs("#manualPassword").value;
+    const btn = e.target.querySelector('button[type="submit"]');
+    if (!classId) return setClassEnrollMsg("Select a class first.");
+    const studentId = studentIdFromRoll(String(rollNo).trim());
+    btn.disabled = true;
+    try {
+      const existing = await getDoc(doc(db, "enrollments", `${classId}_${studentId}`));
+      if (existing.exists()) {
+        setClassEnrollMsg(`${String(rollNo).trim()} is already enrolled in this class.`);
+        return;
+      }
+      setClassEnrollMsg("Adding student...");
+      const { credential } = await enrollStudentInClass({ classId, rollNo, name, password });
+      // Keep the manual additions of this session together so they can be downloaded as one CSV.
+      if (!state.manualEnrollMode) {
+        state.lastEnrollCredentials = [];
+        state.manualEnrollMode = true;
+      }
+      state.lastEnrollCredentials = [...state.lastEnrollCredentials, credential];
+      renderEnrollCredentials();
+      qs("#enrollCredentialsPanel")?.setAttribute("open", "");
+      qs("#manualRollNo").value = "";
+      qs("#manualName").value = "";
+      qs("#manualPassword").value = "";
+      setClassEnrollMsg(`Added ${credential.studentName} (${credential.rollNo}) to ${credential.className}. Login password: ${credential.password}`);
+      await refreshData();
+    } catch (err) {
+      setClassEnrollMsg(err.message || "Could not add the student.");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   qs("#csvEnrollForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const classId = qs("#enrollClassId").value;
@@ -1974,48 +2055,15 @@ function wireStaticEvents() {
         const name = row.name || row.student || "";
         const rawPassword = row.password || row.pass || row["login password"] || "";
         if (!rollNo || !name) continue;
-        const studentId = studentIdFromRoll(rollNo);
-        const manualPassword = String(rawPassword || "").trim();
-        await setDoc(doc(db, "students", studentId), {
-          rollNo: rollNo.trim(),
-          name: name.trim(),
-          nameLower: name.trim().toLowerCase(),
-        }, { merge: true });
-        let loginPassword = "";
         try {
-          const account = await provisionStudentAccount({
-            studentId,
-            rollNo: rollNo.trim(),
-            name: name.trim(),
-            password: manualPassword,
-            changedByRole: "teacher",
-            changedById: state.me.uid,
-            mustChangePassword: true,
-          });
-          loginPassword = account.password;
+          const result = await enrollStudentInClass({ classId: selectedClass?.id || classId, rollNo, name, password: rawPassword });
+          credentials.push(result.credential);
+          enrolled += 1;
         } catch (err) {
-          failed.push(`${rollNo.trim()}: ${err.message || err}`);
-          continue;
+          failed.push(`${String(rollNo).trim()}: ${err.message || err}`);
         }
-        const enrollmentId = `${classId}_${studentId}`;
-        await setDoc(doc(db, "enrollments", enrollmentId), {
-          classId,
-          className: selectedClass?.name || "",
-          subject: selectedClass?.subject || "",
-          teacherId: state.me.uid,
-          studentId,
-          rollNo: rollNo.trim(),
-          studentName: name.trim(),
-          createdAt: serverTimestamp(),
-        });
-        credentials.push({
-          className: selectedClass?.name || "",
-          studentName: name.trim(),
-          rollNo: rollNo.trim(),
-          password: loginPassword,
-        });
-        enrolled += 1;
       }
+      state.manualEnrollMode = false;
       state.lastEnrollCredentials = credentials;
       renderEnrollCredentials();
       e.target.reset();
