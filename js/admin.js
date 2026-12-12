@@ -1,5 +1,7 @@
 import { requireStaffRole, logoutStaff, generateStudentPassword, provisionStudentAccount, migrateLegacyStudentAuth } from "./auth.js";
 import { qs, fmtDate, escapeHtml } from "./utils.js";
+import { initTeacherContent } from "./admin-content.js";
+import { watchLive } from "./live.js";
 import {
   db,
   collection,
@@ -24,10 +26,13 @@ async function loadAdmin() {
   const me = await requireStaffRole(["admin"]);
   state.me = me;
   qs("#whoami").textContent = `${me.name} (${me.email})`;
-  qs("#logoutBtn").addEventListener("click", async () => {
-    await logoutStaff();
-    window.location.href = "./index.html";
-  });
+  if (!qs("#logoutBtn").dataset.wired) {
+    qs("#logoutBtn").dataset.wired = "1";
+    qs("#logoutBtn").addEventListener("click", async () => {
+      await logoutStaff();
+      window.location.href = "./index.html";
+    });
+  }
 
   const [teacherSnap, pendingSnap, classSnap, lectureSnap, evalSnap, evalAuditSnap, enrollSnap, legacyAuthSnap, secretSnap, accountSnap] = await Promise.all([
     getDocs(query(collection(db, "users"), where("role", "==", "teacher"))),
@@ -174,8 +179,23 @@ async function loadAdmin() {
     </tr>`)
     .join("") || "<tr><td colspan='8'>No student accounts found.</td></tr>";
 
+  initTeacherContent({ teachers: state.teachers, classes: state.classes });
   wireApprovalActions();
   wireStudentResetActions();
+}
+
+// Real-time sync for the admin lists: new teachers, approval requests, classes,
+// lectures and enrollments appear without reloading.
+let liveStarted = false;
+function startAdminLive() {
+  if (liveStarted) return;
+  liveStarted = true;
+  watchLive({
+    users: collection(db, "users"),
+    classes: collection(db, "classes"),
+    lectures: collection(db, "lectures"),
+    enrollments: collection(db, "enrollments"),
+  }, () => loadAdmin());
 }
 
 function wireApprovalActions() {
@@ -280,6 +300,6 @@ function wireLegacyMigration() {
 
 wireLegacyMigration();
 
-loadAdmin().catch((err) => {
+loadAdmin().then(startAdminLive).catch((err) => {
   alert(err.message);
 });

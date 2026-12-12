@@ -993,3 +993,25 @@ p.danger, .danger.small { color: var(--danger, #b42318); }
 
 /* ===== Manual enrollment ===== */
 .enroll-subtitle { font-size: 1rem; margin: 18px 0 8px; }
+
+/* ---------- Real-time sync badge ---------- */
+.live-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: .75rem; font-weight: 700; background: var(--ok-soft); color: var(--ok); }
+.live-badge[data-mode="off"] { background: var(--warn-soft); color: var(--warn); }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.live-badge[data-mode="live"] .live-dot { animation: live-pulse 2s ease-in-out infinite; }
+@keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .live-badge .live-dot { animation: none; } }
+@media (max-width: 640px) { .live-badge { padding: 3px 7px; } }
+
+/* ---------- Admin: teacher content ---------- */
+.tc-questions { padding-left: 1.4rem; display: grid; gap: 14px; }
+.tc-prompt p { margin: 0 0 4px; }
+.tc-options { list-style: none; padding: 0; margin: 0; display: grid; gap: 3px; }
+.tc-options li { padding: 3px 8px; border-radius: 6px; }
+.tc-options li.is-correct { background: var(--ok-soft); color: var(--ok); font-weight: 600; }
+#teacherContentRoot .ws-detail { margin-top: 12px; }
+#teacherContentRoot .item { padding: 12px 0; border-bottom: 1px solid var(--line, #e5e7eb); }
+
+/* ---------- Inside the Android app ---------- */
+html.in-app .app-footer { display: none; }
+html.in-app body { padding-top: env(safe-area-inset-top); }

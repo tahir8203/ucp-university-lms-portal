@@ -1,0 +1,75 @@
+name: Android APK
+
+# Builds the University LMS Android app. The app opens the live portal
+# (same pages, same Firebase database), so web changes reach the app without a
+# new APK; rebuild only when the app shell (icons, plugins, config) changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, mobile-app]
+    paths:
+      - "capacitor.config.json"
+      - "mobile/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/android-apk.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      # Keep one debug signing key between builds so a new APK installs as an update.
+      - name: Restore signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: lms-debug-keystore-v1
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Create Android project
+        run: npx cap add android
+
+      - name: App icon and splash screen
+        run: npx --yes @capacitor/assets@3 generate --android --assetPath mobile/resources --iconBackgroundColor "#0d5ea8" --splashBackgroundColor "#0d5ea8"
+
+      - name: Version
+        run: |
+          sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle
+
+      - name: Sync web shell and plugins
+        run: npx cap sync android
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          mkdir -p ../dist
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/University-LMS-1.0.${{ github.run_number }}.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: University-LMS-APK
+          path: dist/*.apk
+          retention-days: 30

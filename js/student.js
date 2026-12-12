@@ -24,6 +24,7 @@ import {
   getDownloadURL,
 } from "./firebase.js";
 import { uploadFileToFirestore, fileHref } from "./fileStore.js";
+import { watchLive } from "./live.js";
 
 const state = {
   student: null,
@@ -1146,6 +1147,7 @@ async function boot() {
   await loadAssignments();
   await loadThreads();
   await loadGamification();
+  startLiveSync();
 
   qs("#lectureClassFilter").addEventListener("change", loadLectures);
   qs("#helpingClassFilter").addEventListener("change", loadHelpingMaterials);
@@ -1166,3 +1168,28 @@ async function boot() {
 }
 
 boot().catch((err) => alert(err.message));
+
+// Real-time sync: a quiz published, an assignment posted or a mark given on the
+// teacher's portal (or in the mobile app) shows up here without a refresh.
+// Redraws wait while the student is taking a quiz.
+function startLiveSync() {
+  const classIds = state.classes.map((c) => c.id).slice(0, 30);
+  if (!classIds.length) return;
+  const inMyClasses = (name) => query(collection(db, name), where("classId", "in", classIds));
+  const mine = (name) => query(collection(db, name), where("studentKey", "==", state.student.key));
+  watchLive({
+    quizzes: inMyClasses("quizzes"),
+    assignments: inMyClasses("assignments"),
+    lectures: inMyClasses("lectures"),
+    helpingMaterials: inMyClasses("helpingMaterials"),
+    quizAttempts: mine("quizAttempts"),
+    assignmentSubmissions: mine("assignmentSubmissions"),
+  }, async (changed) => {
+    const has = (...names) => names.some((n) => changed.includes(n));
+    if (has("quizzes", "quizAttempts")) await loadQuizzesAndAttempts();
+    if (has("assignments", "assignmentSubmissions")) await loadAssignments();
+    if (has("lectures")) await loadLectures();
+    if (has("helpingMaterials")) await loadHelpingMaterials();
+    if (has("quizAttempts", "assignmentSubmissions")) await loadGamification();
+  }, { paused: () => !!quizRuntime });
+}

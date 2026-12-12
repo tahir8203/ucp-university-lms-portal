@@ -1,13 +1,28 @@
 {
   "appId": "com.university.lms",
   "appName": "University LMS",
-  "webDir": ".",
-  "bundledWebRuntime": false,
+  "webDir": "mobile/www",
   "server": {
-    "androidScheme": "https",
-    "hostname": "localhost"
+    "url": "https://ucp-university-lms-portal.vercel.app/index.html",
+    "cleartext": false,
+    "errorPath": "error.html"
   },
   "android": {
-    "allowMixedContent": true
+    "allowMixedContent": false,
+    "appendUserAgent": "UniversityLMSApp/1.0",
+    "backgroundColor": "#0d5ea8"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "launchAutoHide": true,
+      "backgroundColor": "#0d5ea8",
+      "showSpinner": false
+    },
+    "StatusBar": {
+      "backgroundColor": "#0d5ea8",
+      "style": "DARK",
+      "overlaysWebView": false
+    }
   }
 }

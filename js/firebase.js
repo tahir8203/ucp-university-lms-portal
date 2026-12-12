@@ -19,6 +19,7 @@ import {
   writeBatch,
   runTransaction,
   increment,
+  onSnapshot,
 } from "https://www.gstatic.com/firebasejs/12.9.0/firebase-firestore.js";
 import {
   getStorage,
@@ -65,6 +66,7 @@ export {
   writeBatch,
   runTransaction,
   increment,
+  onSnapshot,
   ref,
   uploadBytes,
   uploadBytesResumable,

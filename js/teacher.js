@@ -22,6 +22,7 @@ import {
   deleteObject,
 } from "./firebase.js";
 import { uploadFileToFirestore, fileHref, loadFilePayload } from "./fileStore.js";
+import { watchLive } from "./live.js";
 
 const state = {
   me: null,
@@ -3293,6 +3294,34 @@ async function boot() {
   wireStaticEvents();
   await initAssignmentCreate();
   await refreshData();
+  startLiveSync();
+}
+
+// Real-time sync: student submissions, quiz attempts and content changed from
+// another device (the mobile app, another browser) redraw this dashboard.
+function startLiveSync() {
+  const mine = (name) => query(collection(db, name), where("teacherId", "==", state.me.uid));
+  const studentWork = new Set(["assignmentSubmissions", "quizAttempts", "assignmentAiReviews"]);
+  watchLive({
+    assignmentSubmissions: mine("assignmentSubmissions"),
+    quizAttempts: mine("quizAttempts"),
+    assignmentAiReviews: mine("assignmentAiReviews"),
+    enrollments: mine("enrollments"),
+    classes: mine("classes"),
+    lectures: mine("lectures"),
+    assignments: mine("assignments"),
+    quizzes: mine("quizzes"),
+    quizDrafts: mine("quizDrafts"),
+    helpingMaterials: mine("helpingMaterials"),
+  }, async (changed) => {
+    if (changed.every((n) => studentWork.has(n))) {
+      await renderAssignments();
+      await renderQuizAttemptReviews();
+      await renderQuizAnalytics();
+    } else {
+      await refreshData();
+    }
+  }, { paused: () => state.draftDirty });
 }
 
 boot().catch((err) => {

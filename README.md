@@ -39,6 +39,18 @@ No backend server and no frameworks.
 `-- README.md
 ```
 
+## Real-time sync, admin content view and Android app (Dec 2026)
+
+- `js/live.js` keeps the admin, teacher and student dashboards in sync with Firestore:
+  changes made on any device (portal or app) redraw the open page within seconds.
+  Redraws wait while a student is taking a quiz, while a teacher has unsaved quiz edits,
+  or while someone is typing.
+- Admin panel → **Teacher Content** (`js/admin-content.js`): read-only, live view of every
+  teacher's classes, students, lectures, helping material, assignments (submissions, AI
+  provisional marks, AI-content estimate, final marks) and quizzes (questions, answer key,
+  attempts). Admins already have read access to everything in `firestore.rules`.
+- Android app: see `APK_BUILD_GUIDE.md`.
+
 ## Firebase Setup
 
 1. Create Firebase project resources (Auth, Firestore, Storage, Hosting).
