@@ -271,3 +271,15 @@ Supported roll header names: `rollNo`, `roll_no`, `roll`, `roll number`.
 - Data is fetched using one-time `getDocs/getDoc`.
 - Quiz analytics are precomputed at submission time and saved directly.
 - If Storage upload is blocked (for example rules not deployed), uploads automatically fall back to chunked Firestore file storage and are downloaded via `file.html`.
+
+## Claude connector (manage the portal from Claude on your phone)
+
+`api/mcp.js` is a remote MCP server; `api/oauth.js` handles sign-in; `vercel.json` routes `/mcp`, `/oauth/*` and `/.well-known/oauth-*` to them.
+
+1. In Claude (web or mobile): **Settings → Connectors → Add custom connector**, URL `https://ucp-university-lms-portal.vercel.app/mcp`.
+2. Click **Connect** and sign in with your teacher/admin portal email and password on the portal's own page.
+3. Ask Claude things like "make a 20-MCQ quiz from this lecture for Mobile App Development and publish it for 30 minutes" or "show Quiz 1 results for BSCS7 B".
+
+Tools: list classes/students, create/publish/close/archive quizzes and edit their settings, quiz results, create/update assignments, list submissions (with AI marks), grade submissions, add lectures, post announcements.
+Claude acts as the signed-in teacher through the Firestore REST API, so the normal security rules apply; changes appear live in the portal and the app.
+Tokens are sealed with `MCP_TOKEN_SECRET` (falls back to a key derived from `ANTHROPIC_API_KEY`). Changing your portal password disconnects Claude.
