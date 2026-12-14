@@ -12,6 +12,7 @@ import {
   limit,
   updateDoc,
   doc,
+  auth,
 } from "./firebase.js";
 
 const state = {
@@ -73,8 +74,13 @@ async function loadAdmin() {
   qs("#lecturesCount").textContent = String(lectures.length);
 
   qs("#teachersTable tbody").innerHTML = state.teachers
-    .map((t) => `<tr><td>${escapeHtml(t.name)}</td><td>${escapeHtml(t.email)}</td></tr>`)
+    .map((t) => `<tr><td>${escapeHtml(t.name)}</td><td>${escapeHtml(t.email)}</td>
+      <td><div class="inline-actions">
+        <input type="text" data-staff-pass="${t.id}" placeholder="New password (blank = random)" autocomplete="off" />
+        <button type="button" data-staff-pass-btn="${t.id}">Set password</button>
+      </div><p class="meta" data-staff-pass-msg="${t.id}"></p></td></tr>`)
     .join("");
+  wireStaffPasswordActions();
 
   qs("#pendingTeachersTable tbody").innerHTML = state.pendingTeachers
     .map((t) => `<tr>
@@ -196,6 +202,41 @@ function startAdminLive() {
     lectures: collection(db, "lectures"),
     enrollments: collection(db, "enrollments"),
   }, () => loadAdmin());
+}
+
+// Admin sets a teacher's sign-in password (server: api/staff-password.js, needs FIREBASE_SERVICE_ACCOUNT on Vercel).
+function wireStaffPasswordActions() {
+  document.querySelectorAll("[data-staff-pass-btn]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const uid = btn.dataset.staffPassBtn;
+      const teacher = state.teachers.find((t) => t.id === uid);
+      const input = document.querySelector(`[data-staff-pass="${uid}"]`);
+      const msg = document.querySelector(`[data-staff-pass-msg="${uid}"]`);
+      const password = String(input?.value || "").trim();
+      if (password && password.length < 8) {
+        msg.textContent = "Use at least 8 characters, or leave it blank for a random password.";
+        return;
+      }
+      if (!confirm(`Set a new password for ${teacher?.name || "this teacher"}? Their old password stops working.`)) return;
+      btn.disabled = true;
+      msg.textContent = "Saving...";
+      try {
+        const res = await fetch("/api/staff-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${await auth.currentUser.getIdToken()}` },
+          body: JSON.stringify({ uid, password }),
+        });
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(out.error || `Failed (${res.status}).`);
+        if (input) input.value = "";
+        msg.innerHTML = `New password for ${escapeHtml(out.email || teacher?.email || "")}: <strong>${escapeHtml(out.password)}</strong> (copy it now; it is not stored).`;
+      } catch (err) {
+        msg.textContent = err.message || "Could not set the password.";
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
 }
 
 function wireApprovalActions() {
