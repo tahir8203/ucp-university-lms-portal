@@ -9,18 +9,18 @@
   },
   "android": {
     "allowMixedContent": false,
-    "appendUserAgent": "UniversityLMSApp/1.0",
-    "backgroundColor": "#0d5ea8"
+    "appendUserAgent": "UniversityLMSApp/1.1",
+    "backgroundColor": "#12123f"
   },
   "plugins": {
     "SplashScreen": {
-      "launchShowDuration": 1200,
+      "launchShowDuration": 900,
       "launchAutoHide": true,
-      "backgroundColor": "#0d5ea8",
+      "backgroundColor": "#3d40d8",
       "showSpinner": false
     },
     "StatusBar": {
-      "backgroundColor": "#0d5ea8",
+      "backgroundColor": "#12123f",
       "style": "DARK",
       "overlaysWebView": false
     }

@@ -23,6 +23,8 @@ import {
 } from "./firebase.js";
 import { uploadFileToFirestore, fileHref, loadFilePayload } from "./fileStore.js";
 import { watchLive } from "./live.js";
+import { attemptTotals, attemptStatus, attemptReviewHtml, attemptSummaryHtml, questionStats, formatDuration, submitReasonLabel, plainText } from "./quiz-review.js";
+import { notify } from "./ui.js";
 
 const state = {
   me: null,
@@ -55,7 +57,32 @@ const state = {
   quizLibClass: "",
   quizLibItem: "",
   aiReviewsError: "",
+  enrollments: [],
+  submissions: [],
+  evaluations: [],
+  attemptOpen: new Set(),
+  attemptSearch: "",
 };
+
+// Attach a handler only once per element: lists are redrawn often and wiring runs after each redraw.
+const wiredOnce = new WeakMap();
+function fresh(selector) {
+  return qsa(selector).filter((el) => {
+    let done = wiredOnce.get(el);
+    if (!done) { done = new Set(); wiredOnce.set(el, done); }
+    if (done.has(selector)) return false;
+    done.add(selector);
+    return true;
+  });
+}
+
+async function fetchMine(name, ...extra) {
+  const snap = await getDocs(query(collection(db, name), where("teacherId", "==", state.me.uid), ...extra));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+const bySubmittedDesc = (a, b) => (b.submittedAt?.seconds || 0) - (a.submittedAt?.seconds || 0);
+const byRoll = (a, b) => String(a.rollNo || a.studentRollNo || "").localeCompare(String(b.rollNo || b.studentRollNo || ""), undefined, { numeric: true });
 
 const MAX_LECTURE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_HELPING_FILE_BYTES = 15 * 1024 * 1024;
@@ -459,7 +486,7 @@ function exportQuizAttemptsCsv({ classId = "", quizId = "" } = {}) {
     .filter((a) => (!classId || a.classId === classId) && (!quizId || a.quizId === quizId))
     .sort((a, b) => (b.submittedAt?.seconds || 0) - (a.submittedAt?.seconds || 0));
   if (!attempts.length) {
-    alert("No quiz submissions found for export.");
+    notify("No quiz submissions found for export.");
     return;
   }
 
@@ -469,12 +496,12 @@ function exportQuizAttemptsCsv({ classId = "", quizId = "" } = {}) {
     return quizHasTheoryQuestions(quiz) && a.theoryPending;
   });
   if (pendingTheory.length) {
-    alert("Theory grading is pending for some submissions. Export after all theory marks are saved.");
+    notify("Theory grading is pending for some submissions. Export after all theory marks are saved.");
     return;
   }
 
   const lines = [
-    "className,quizTitle,quizNumber,studentName,studentRollNo,attemptNo,submittedAt,mcqScore,theoryScore,finalScore,totalPossible,theoryPending",
+    "className,quizTitle,quizNumber,studentName,studentRollNo,attemptNo,submittedAt,mcqScore,theoryScore,finalScore,totalPossible,theoryPending,percent,correct,wrong,notAnswered,timeTaken,antiCheatWarnings,status,howSubmitted",
     ...attempts.map((a) => {
       const quiz = quizzes.get(a.quizId);
       const className = classNameById(a.classId);
@@ -491,6 +518,14 @@ function exportQuizAttemptsCsv({ classId = "", quizId = "" } = {}) {
         escapeCsvCell(Number(a.finalScore ?? Number(a.mcqScore ?? a.score ?? 0) + Number(a.theoryScore || 0))),
         escapeCsvCell(Number(a.totalPossible || a.totalGradable || 0)),
         escapeCsvCell(a.theoryPending ? "Yes" : "No"),
+        escapeCsvCell(quiz ? attemptTotals(quiz, a).percent : ""),
+        escapeCsvCell(quiz ? attemptTotals(quiz, a).correct : ""),
+        escapeCsvCell(quiz ? attemptTotals(quiz, a).wrong : ""),
+        escapeCsvCell(quiz ? attemptTotals(quiz, a).skipped : ""),
+        escapeCsvCell(formatDuration(a.durationSec) || "not recorded"),
+        escapeCsvCell(Number(a.antiCheatViolationCount ?? a.focusLossCount ?? 0)),
+        escapeCsvCell(attemptStatus(a).label),
+        escapeCsvCell(submitReasonLabel(a.submitReason) || "not recorded"),
       ].join(",");
     }),
   ];
@@ -645,7 +680,7 @@ function renderEnrollCredentials() {
 
 function downloadEnrollCredentialsCsv() {
   if (!state.lastEnrollCredentials.length) {
-    alert("No generated credentials found.");
+    notify("No generated credentials found.");
     return;
   }
   const lines = [
@@ -684,43 +719,55 @@ function fillClassSelects() {
   renderEvaluationClassFilterControls();
 }
 
+let refreshSeq = 0;
 async function refreshData() {
-  const [classSnap, lectureSnap, quizSnap, draftSnap, assignmentSnap, evalSnap, threadSnap] = await Promise.all([
-    getDocs(query(collection(db, "classes"), where("teacherId", "==", state.me.uid))),
-    getDocs(query(collection(db, "lectures"), where("teacherId", "==", state.me.uid))),
-    getDocs(query(collection(db, "quizzes"), where("teacherId", "==", state.me.uid))),
-    getDocs(query(collection(db, "quizDrafts"), where("teacherId", "==", state.me.uid))),
-    getDocs(query(collection(db, "assignments"), where("teacherId", "==", state.me.uid))),
-    getDocs(query(collection(db, "evaluationStats"), where("teacherId", "==", state.me.uid))),
-    getDocs(query(collection(db, "discussionThreads"), where("teacherId", "==", state.me.uid), where("isAnnouncement", "==", true))),
+  const seq = ++refreshSeq;
+  const [classes, lectures, quizzes, drafts, assignments, evalStats, threads, enrollments, submissions, attempts, evaluations] = await Promise.all([
+    fetchMine("classes"),
+    fetchMine("lectures"),
+    fetchMine("quizzes"),
+    fetchMine("quizDrafts"),
+    fetchMine("assignments"),
+    fetchMine("evaluationStats"),
+    fetchMine("discussionThreads", where("isAnnouncement", "==", true)),
+    fetchMine("enrollments"),
+    fetchMine("assignmentSubmissions"),
+    fetchMine("quizAttempts"),
+    fetchMine("evaluations"),
+    loadHelpingMaterials(),
+    loadAiReviews(),
+    loadAssignmentKeys(),
   ]);
+  if (seq !== refreshSeq) return; // a newer refresh has started; let that one draw
 
-  state.classes = classSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-  state.lectures = withLectureSequence(lectureSnap.docs.map((d) => ({ id: d.id, ...d.data() })))
+  state.classes = classes.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  state.lectures = withLectureSequence(lectures)
     .sort((a, b) => classNameById(a.classId).localeCompare(classNameById(b.classId))
       || Number(a.displayLectureNumber || 0) - Number(b.displayLectureNumber || 0));
-  state.quizzes = quizSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.quizNumber || 0) - (b.quizNumber || 0));
-  state.quizDrafts = draftSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
-  state.assignments = assignmentSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.assignmentNumber || 0) - (b.assignmentNumber || 0));
-  state.evalStats = evalSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  state.announcements = threadSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
-
-  await loadHelpingMaterials();
+  state.quizzes = quizzes.sort((a, b) => (a.quizNumber || 0) - (b.quizNumber || 0));
+  state.quizDrafts = drafts.sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
+  state.assignments = assignments.sort((a, b) => (a.assignmentNumber || 0) - (b.assignmentNumber || 0));
+  state.evalStats = evalStats;
+  state.announcements = threads.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  state.enrollments = enrollments;
+  state.submissions = submissions;
+  state.quizAttemptsReview = attempts.sort(bySubmittedDesc);
+  state.evaluations = evaluations;
 
   fillClassSelects();
   renderClasses();
   renderLectures();
   renderHelpingMaterials();
   renderQuizDrafts();
-  renderQuizzes();
   renderQuizPreview();
-  await renderAssignments();
-  await renderEvaluationStats();
-  await renderQuizAttemptReviews();
-  await renderQuizAnalytics();
+  await renderAssignments(false);
+  await renderEvaluationStats(false);
+  await renderQuizAttemptReviews(false);
+  await renderQuizAnalytics(false);
   renderAnnouncements();
   wireHelpingEvents();
   wireDynamicEvents();
+  document.body.classList.remove("is-loading");
 }
 
 function renderQuizPreview() {
@@ -748,7 +795,7 @@ function renderClasses() {
   qs("#classesList").innerHTML = state.classes
     .map((c) => `<article class="item">
       <h4>${escapeHtml(c.name)}</h4>
-      <p class="meta">${escapeHtml(c.subject || "No subject")} | ${escapeHtml(c.semester)} | ${fmtDate(c.createdAt)}</p>
+      <p class="meta">${escapeHtml(c.subject || "No subject")} | ${escapeHtml(c.semester)} | ${state.enrollments.filter((e) => e.classId === c.id).length} students | ${fmtDate(c.createdAt)}</p>
       <div class="inline-actions">
         <button data-del-class="${c.id}" type="button">Delete Class</button>
       </div>
@@ -847,7 +894,7 @@ function resetHelpingForm() {
 }
 
 function wireHelpingEvents() {
-  qsa("[data-edit-helping]").forEach((btn) => {
+  fresh("[data-edit-helping]").forEach((btn) => {
     if (btn.dataset.helpingEventBound === "true") return;
     btn.dataset.helpingEventBound = "true";
     btn.addEventListener("click", () => {
@@ -865,7 +912,7 @@ function wireHelpingEvents() {
     });
   });
 
-  qsa("[data-del-helping]").forEach((btn) => {
+  fresh("[data-del-helping]").forEach((btn) => {
     if (btn.dataset.helpingEventBound === "true") return;
     btn.dataset.helpingEventBound = "true";
     btn.addEventListener("click", async () => {
@@ -1410,158 +1457,184 @@ function renderQuizDrafts() {
   renderQuizLibrary();
 }
 
-async function renderQuizAnalytics() {
-  const [snap, enrollSnap] = await Promise.all([
-    getDocs(query(collection(db, "quizAnalytics"), where("teacherId", "==", state.me.uid))),
-    getDocs(query(collection(db, "enrollments"), where("teacherId", "==", state.me.uid))),
-  ]);
-  state.quizAnalyticsRows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  const enrollments = enrollSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  renderQuizClassFilterControls();
-  const rows = state.quizAnalyticsRows
-    .filter((a) => !state.analyticsClassFilter || a.classId === state.analyticsClassFilter)
-    .filter((a) => !state.analyticsQuizFilter || a.quizId === state.analyticsQuizFilter)
-    .sort((a, b) => Number(b.attempts || 0) - Number(a.attempts || 0));
-  qs("#quizAnalyticsList").innerHTML = rows
-    .map((a) => {
-      const quiz = state.quizzes.find((q) => q.id === a.quizId);
-      const className = classNameById(a.classId);
-      const avg = a.attempts ? ((a.totalScore / a.attempts) * 100 / (a.totalGradable || 1)).toFixed(2) : "0.00";
-      const questionBreakdown = (a.questionStats || [])
-        .map((q, idx) => `Q${idx + 1}: ${q.correct}/${q.total}`)
-        .join(" | ");
-      const quizAttempts = state.quizAttemptsReview.filter((x) => x.quizId === a.quizId);
-      const pendingTheory = quizAttempts.filter((x) => x.theoryPending).length;
-      const latestSubmit = quizAttempts
-        .slice()
-        .sort((x, y) => (y.submittedAt?.seconds || 0) - (x.submittedAt?.seconds || 0))[0]?.submittedAt;
-      const attemptRows = quizAttempts
-        .slice()
-        .sort((x, y) => {
-          const byStudent = String(x.studentName || "").localeCompare(String(y.studentName || ""));
-          if (byStudent) return byStudent;
-          return (y.submittedAt?.seconds || 0) - (x.submittedAt?.seconds || 0);
-        })
-        .map((attempt) => {
-          const isLocked = !!attempt.locked;
-          const unlocked = !!attempt.unlockedAt;
-          const unlockable = canUnlockAttempt(attempt, quiz);
-          const status = unlocked
-            ? `Unlocked ${timestampToText(attempt.unlockedAt)}`
-            : isLocked
-              ? "Locked"
-              : "Submitted";
-          return `<tr>
-            <td>${escapeHtml(attempt.studentName || "Student")}</td>
-            <td>${escapeHtml(attempt.studentRollNo || "-")}</td>
-            <td>${Number(attempt.attemptNo || 1)}</td>
-            <td>${timestampToText(attempt.submittedAt)}</td>
-            <td>${escapeHtml(status)}</td>
-            <td>${attempt.antiCheatTriggered ? "Yes" : "No"}</td>
-            <td>${unlockable ? `<button data-unlock-attempt="${attempt.id}" type="button">Unlock Quiz</button>` : "-"}</td>
-          </tr>`;
-        })
-        .join("");
-      const canExport = canExportQuizResults(a.quizId, a.classId);
-      const quizLabel = quiz?.quizNumber != null ? `Quiz ${quiz.quizNumber}` : "Quiz";
-      const classEnrollments = enrollments.filter((e) => e.classId === a.classId);
-      const attemptedKeys = new Set(quizAttempts.map((x) => x.studentKey || studentKey(x.studentRollNo, x.studentName)));
-      const attemptedCount = classEnrollments.filter((e) => attemptedKeys.has(studentKey(e.rollNo, e.studentName))).length;
-      const notAttempted = classEnrollments.filter((e) => !attemptedKeys.has(studentKey(e.rollNo, e.studentName)));
-      const notAttemptedRows = notAttempted
-        .sort((x, y) => String(x.rollNo || "").localeCompare(String(y.rollNo || "")))
-        .map((e) => `<li>${escapeHtml(e.studentName)} (${escapeHtml(e.rollNo)})</li>`)
-        .join("");
-      return `<article class="item analytics-card">
-        <h4>${escapeHtml(quiz?.title || a.quizId)} <span class="q-type-pill">${escapeHtml(quizLabel)}</span></h4>
-        <p class="meta">${escapeHtml(className)}</p>
-        <div class="analytics-stats">
-          <span class="chip chip-blue">Attempts: ${a.attempts || 0}</span>
-          <span class="chip chip-green">Avg MCQ: ${avg}%</span>
-          <span class="chip chip-amber">Pending Theory: ${pendingTheory}</span>
-          <span class="chip chip-slate">Last Submit: ${timestampToText(latestSubmit)}</span>
-        </div>
-        <p class="meta">Question Breakdown: ${escapeHtml(questionBreakdown || "No breakdown yet")}</p>
-        <div class="inline-actions">
-          <button type="button" data-download-quiz-results="${a.quizId}" ${canExport ? "" : "disabled"}>${canExport ? "Download Result CSV (Excel)" : "Export after theory review"}</button>
-        </div>
-        <details class="quiz-summary-toggle">
-          <summary>📊 Summary: ${attemptedCount}/${classEnrollments.length} attempted, ${notAttempted.length} not attempted</summary>
-          ${notAttemptedRows ? `<p class="meta">Did not attempt:</p><ul>${notAttemptedRows}</ul>` : "<p class='ok'>Everyone enrolled has attempted.</p>"}
-        </details>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Student</th><th>Roll No</th><th>Attempt</th><th>Submitted</th><th>Status</th><th>Anti-cheat</th><th>Action</th></tr></thead>
-            <tbody>${attemptRows || `<tr><td colspan="7">No student attempts yet.</td></tr>`}</tbody>
-          </table>
-        </div>
-      </article>`;
-    })
-    .join("") || "<p>No analytics found for selected class.</p>";
+// ---------- Quiz results (worked out from the attempts, so every quiz with attempts shows up) ----------
+function attemptStudentKey(a) {
+  return a.studentKey || studentKey(a.studentRollNo, a.studentName);
 }
 
-async function renderQuizAttemptReviews() {
-  const snap = await getDocs(query(collection(db, "quizAttempts"), where("teacherId", "==", state.me.uid)));
-  state.quizAttemptsReview = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
-    .sort((a, b) => (b.submittedAt?.seconds || 0) - (a.submittedAt?.seconds || 0));
-  renderQuizClassFilterControls();
-  const rows = state.quizAttemptsReview
-    .filter((a) => !state.reviewClassFilter || a.classId === state.reviewClassFilter)
-    .filter((a) => !state.reviewQuizFilter || a.quizId === state.reviewQuizFilter);
-  const pendingCount = rows.filter((a) => a.theoryPending).length;
-  const bulkToolbar = `<div class="inline-actions">
-    <button data-ai-grade-all="1" type="button" ${pendingCount ? "" : "disabled"}>🤖 AI Auto-Grade All Pending (${pendingCount})</button>
-  </div>`;
-  const cardsHtml = rows.map((a) => {
-    const quiz = state.quizzes.find((q) => q.id === a.quizId);
-    const theoryQuestions = (quiz?.questions || [])
-      .map((q, i) => ({ q, i }))
-      .filter((x) => x.q.type === "theory");
-    const title = quiz?.title || a.quizId;
-    const className = classNameById(a.classId);
-    const mcqScore = Number(a.mcqScore ?? a.score ?? 0);
-    if (!theoryQuestions.length) {
-      return `<article class="item">
-        <h4>${escapeHtml(title)}</h4>
-        <p class="meta">${escapeHtml(className)} | ${escapeHtml(a.studentName || "Student")} (${escapeHtml(a.studentRollNo || "-")})</p>
-        <p class="meta">Submitted: ${timestampToText(a.submittedAt)}</p>
-        <p class="meta">No short questions in this attempt. MCQ score: ${mcqScore}</p>
-      </article>`;
-    }
-    const rowsHtml = theoryQuestions.map(({ q, i }) => {
-      const ans = String(a.answers?.[i] || "").trim();
-      const given = a.theoryMarks && a.theoryMarks[i] != null ? Number(a.theoryMarks[i]) : "";
-      return `<div class="question">
-        <p><strong>Q${i + 1}</strong> ${escapeHtml((q.promptHtml || "").replace(/<[^>]+>/g, "").slice(0, 180))}</p>
-        <p class="meta">Student answer: ${escapeHtml(ans || "Not answered")}</p>
-        <label>Marks (Max ${Number(q.maxMarks || 5)})
-          <input data-review-attempt="${a.id}" data-qi="${i}" data-max="${Number(q.maxMarks || 5)}" type="number" min="0" step="0.5" value="${given}" />
-        </label>
-      </div>`;
-    }).join("");
-    const theoryScore = Number(a.theoryScore || 0);
-    const finalScore = Number(a.finalScore ?? (mcqScore + theoryScore));
-    const isLocked = a.locked ? ` | 🔒 LOCKED` : "";
-    const unlockBtn = canUnlockAttempt(a, quiz) ? `<button data-unlock-attempt="${a.id}" type="button">Unlock Quiz</button>` : "";
-    const hasModelAnswers = theoryQuestions.some(({ q }) => String(q.theoryAnswer || "").trim());
-    const aiGradeBtn = hasModelAnswers
-      ? `<button data-ai-grade-attempt="${a.id}" type="button">🤖 AI Auto-Grade</button>`
-      : "";
-    return `<article class="item">
-      <h4>${escapeHtml(title)}</h4>
-      <p class="meta">${escapeHtml(className)} | ${escapeHtml(a.studentName || "Student")} (${escapeHtml(a.studentRollNo || "-")})</p>
-      <p class="meta">Submitted: ${timestampToText(a.submittedAt)} | Attempt #${Number(a.attemptNo || 1)}${isLocked}</p>
-      <p class="meta">MCQ auto: ${mcqScore} | Theory: ${theoryScore} | Final: ${finalScore}</p>
-      ${rowsHtml}
-      <div class="inline-actions">
-        ${aiGradeBtn}
-        <button data-save-attempt-review="${a.id}" type="button">Save Theory Marks</button>
-        ${unlockBtn}
+function latestAttemptPerStudent(attempts) {
+  const byStudent = new Map();
+  attempts.forEach((a) => {
+    const key = attemptStudentKey(a);
+    const prev = byStudent.get(key);
+    if (!prev || (a.submittedAt?.seconds || 0) > (prev.submittedAt?.seconds || 0)) byStudent.set(key, a);
+  });
+  return [...byStudent.values()];
+}
+
+function quizResultSummary(quiz) {
+  const attempts = state.quizAttemptsReview.filter((a) => a.quizId === quiz.id);
+  const latest = latestAttemptPerStudent(attempts);
+  const enrolled = state.enrollments.filter((e) => e.classId === quiz.classId);
+  const attemptedKeys = new Set(attempts.map(attemptStudentKey));
+  const notAttempted = enrolled.filter((e) => !attemptedKeys.has(studentKey(e.rollNo, e.studentName))).sort(byRoll);
+  const attemptedEnrolled = enrolled.filter((e) => attemptedKeys.has(studentKey(e.rollNo, e.studentName))).length;
+  const percents = latest.map((a) => attemptTotals(quiz, a).percent);
+  const avg = percents.length ? Math.round(percents.reduce((x, y) => x + y, 0) / percents.length * 10) / 10 : null;
+  return {
+    attempts, latest, enrolled, notAttempted, attemptedEnrolled, avg,
+    high: percents.length ? Math.max(...percents) : null,
+    low: percents.length ? Math.min(...percents) : null,
+    pendingTheory: attempts.filter((a) => a.theoryPending).length,
+    locked: attempts.filter((a) => a.locked && !a.unlockedAt).length,
+    lastSubmit: attempts.slice().sort(bySubmittedDesc)[0]?.submittedAt,
+  };
+}
+
+function quizzesWithResults(classId, quizId) {
+  return state.quizzes
+    .filter((q) => q.classId === classId && (!quizId || q.id === quizId))
+    .filter((q) => q.status === "published" || state.quizAttemptsReview.some((a) => a.quizId === q.id))
+    .sort((a, b) => Number(a.quizNumber || 0) - Number(b.quizNumber || 0));
+}
+
+function quizHeadHtml(quiz, actionsHtml = "") {
+  const st = quizStatusBadge(quiz, null);
+  const questions = quiz.questions || [];
+  return `<header class="ws-detail-head">
+      <div>
+        <p class="ws-eyebrow">Quiz ${escapeHtml(String(quiz.quizNumber ?? "?"))} · ${escapeHtml(classNameById(quiz.classId))} ${st.badge ? `<span class="status-badge tone-${st.tone}">${escapeHtml(st.badge)}</span>` : ""}</p>
+        <h3>${escapeHtml(quiz.title || "Untitled quiz")}</h3>
+        <p class="meta">${questions.length} questions · ${quizMarks(questions)} marks · ${Number(quiz.durationMin || 0)} min · anti-cheat ${quiz.antiCheatEnabled === false ? "off" : `on (${Number(quiz.antiCheatLimit || 3)} warnings)`}</p>
       </div>
-      ${hasModelAnswers ? "" : `<p class="meta">Tip: add a Model Answer when creating this question to enable AI Auto-Grade.</p>`}
+      <div class="ws-actions">${actionsHtml}</div>
+    </header>`;
+}
+
+const pct = (value) => (value === null || value === undefined ? "-" : `${value}%`);
+
+async function renderQuizAnalytics(reload = false) {
+  if (reload) state.quizAttemptsReview = (await fetchMine("quizAttempts")).sort(bySubmittedDesc);
+  renderQuizClassFilterControls();
+  const listEl = qs("#quizAnalyticsList");
+  if (!listEl) return;
+  const quizzes = quizzesWithResults(state.analyticsClassFilter, state.analyticsQuizFilter);
+  listEl.innerHTML = quizzes.map((quiz) => {
+    const sum = quizResultSummary(quiz);
+    const stats = questionStats(quiz, sum.latest);
+    const canExport = canExportQuizResults(quiz.id, quiz.classId);
+    const breakdown = stats.map((q, i) => {
+      const text = escapeHtml(plainText(quiz.questions[i].promptHtml || quiz.questions[i].text || "").slice(0, 140));
+      if (q.theory) {
+        return `<li class="qb-row"><span class="qb-no">Q${i + 1}</span><div class="qb-main"><p class="qb-text">${text}</p><p class="meta">Short question · answered by ${q.answered} of ${q.total}</p></div></li>`;
+      }
+      const tone = q.percent >= 70 ? "ok" : q.percent >= 40 ? "warn" : "bad";
+      const wrongNote = q.topWrong >= 0 ? ` · most chosen wrong option: ${String.fromCharCode(65 + q.topWrong)} (${q.counts[q.topWrong]})` : "";
+      return `<li class="qb-row"><span class="qb-no">Q${i + 1}</span><div class="qb-main">
+          <p class="qb-text">${text}</p>
+          <div class="qb-bar tone-${tone}"><span style="width:${q.percent}%"></span></div>
+          <p class="meta">${q.correct} of ${q.total} correct (${q.percent}%) · ${q.wrong} wrong · ${q.skipped} not answered${wrongNote}</p>
+        </div></li>`;
+    }).join("");
+    return `<article class="ws-detail">
+      ${quizHeadHtml(quiz, `<button type="button" class="ws-btn" data-download-quiz-results="${quiz.id}" ${canExport && sum.attempts.length ? "" : "disabled"}><i class="bi bi-download" aria-hidden="true"></i> ${canExport ? "Results CSV (Excel)" : "Export after theory marking"}</button>`)}
+      ${statTilesHtml([
+        { label: "Enrolled", value: sum.enrolled.length },
+        { label: "Attempted", value: sum.attemptedEnrolled, tone: "blue" },
+        { label: "Not attempted", value: sum.notAttempted.length, tone: sum.notAttempted.length ? "amber" : "" },
+        { label: "Average score", value: pct(sum.avg), tone: "green" },
+        { label: "Highest", value: pct(sum.high) },
+        { label: "Lowest", value: pct(sum.low) },
+        { label: "Theory to mark", value: sum.pendingTheory, tone: sum.pendingTheory ? "violet" : "" },
+      ])}
+      <p class="meta">${sum.attempts.length} attempt${sum.attempts.length === 1 ? "" : "s"} in total${sum.lastSubmit ? ` · last submitted ${timestampToText(sum.lastSubmit)}` : ""}. Averages use each student's latest attempt.</p>
+      <details class="ws-section" ${sum.latest.length ? "open" : ""}>
+        <summary>Question breakdown</summary>
+        ${sum.latest.length ? `<ol class="qb-list">${breakdown}</ol>` : "<p class='ws-empty'>No attempts yet.</p>"}
+      </details>
+      <details class="ws-section">
+        <summary>Not attempted (${sum.notAttempted.length})</summary>
+        ${sum.notAttempted.length
+          ? `<ul class="name-grid">${sum.notAttempted.map((e) => `<li><span>${escapeHtml(e.studentName)}</span><span class="meta">${escapeHtml(e.rollNo)}</span></li>`).join("")}</ul>`
+          : "<p class='ok'>Everyone enrolled has attempted.</p>"}
+      </details>
+    </article>`;
+  }).join("") || "<p class='ws-empty'>No published quizzes in this class yet.</p>";
+}
+
+function attemptDetailHtml(quiz, a) {
+  const theoryQuestions = (quiz.questions || []).filter((q) => q.type === "theory");
+  const hasModelAnswers = theoryQuestions.some((q) => String(q.theoryAnswer || "").trim());
+  const marking = theoryQuestions.length
+    ? `<div class="ws-form-actions">
+        ${hasModelAnswers ? `<button data-ai-grade-attempt="${a.id}" type="button" class="ws-btn"><i class="bi bi-stars" aria-hidden="true"></i> Suggest marks</button>` : ""}
+        <button data-save-attempt-review="${a.id}" type="button" class="ws-btn ws-btn-primary"><i class="bi bi-save" aria-hidden="true"></i> Save theory marks</button>
+      </div>
+      ${hasModelAnswers ? "" : "<p class='meta small'>Add a model answer to the short questions to get suggested marks.</p>"}`
+    : "";
+  return `<div class="rv-detail-body">${attemptSummaryHtml(quiz, a)}${attemptReviewHtml(quiz, a, { who: "teacher" })}${marking}</div>`;
+}
+
+function attemptRowHtml(quiz, a) {
+  const t = attemptTotals(quiz, a);
+  const st = attemptStatus(a);
+  const warnings = Number(a.antiCheatViolationCount ?? a.focusLossCount ?? 0);
+  const time = formatDuration(a.durationSec);
+  const open = state.attemptOpen.has(a.id);
+  const unlock = canUnlockAttempt(a, quiz)
+    ? `<button data-unlock-attempt="${a.id}" type="button" class="ws-btn" title="Let this student take the quiz again"><i class="bi bi-unlock" aria-hidden="true"></i> Allow re-attempt</button>` : "";
+  const tone = t.percent >= 70 ? "ok" : t.percent >= 40 ? "warn" : "bad";
+  return `<tr class="rv-row${open ? " is-open" : ""}">
+      <td data-label="Student"><strong>${escapeHtml(a.studentName || "Student")}</strong><br><span class="meta">${escapeHtml(a.studentRollNo || "-")}</span>${Number(a.attemptNo || 1) > 1 ? ` <span class="status-badge tone-blue">Attempt ${Number(a.attemptNo)}</span>` : ""}</td>
+      <td data-label="Score"><strong>${t.final} / ${t.total}</strong> <span class="meta">${t.percent}%</span><div class="qb-bar tone-${tone}"><span style="width:${Math.min(100, t.percent)}%"></span></div></td>
+      <td data-label="Answers" class="nowrap"><span class="rv-count ok" title="Correct">${t.correct}</span><span class="rv-count bad" title="Wrong">${t.wrong}</span><span class="rv-count" title="Not answered">${t.skipped}</span></td>
+      <td data-label="Submitted">${timestampToText(a.submittedAt)}</td>
+      <td data-label="Time taken">${time || "<span class='meta'>Not recorded</span>"}</td>
+      <td data-label="Warnings">${a.antiCheatEnabled === false ? "<span class='meta'>Off</span>" : (warnings ? `<span class="status-badge tone-amber">${warnings}</span>` : "0")}</td>
+      <td data-label="Status"><span class="status-badge tone-${st.tone}">${escapeHtml(st.label)}</span></td>
+      <td class="rv-actions"><button data-view-attempt="${a.id}" type="button" class="ws-btn ws-btn-primary" aria-expanded="${open}"><i class="bi bi-${open ? "chevron-up" : "eye"}" aria-hidden="true"></i> ${open ? "Hide answers" : "View answers"}</button>${unlock}</td>
+    </tr>
+    <tr class="rv-detail" data-attempt-detail="${a.id}" ${open ? "" : "hidden"}><td colspan="8">${open ? attemptDetailHtml(quiz, a) : ""}</td></tr>`;
+}
+
+async function renderQuizAttemptReviews(reload = true) {
+  if (reload) state.quizAttemptsReview = (await fetchMine("quizAttempts")).sort(bySubmittedDesc);
+  renderQuizClassFilterControls();
+  const listEl = qs("#quizAttemptReviewsList");
+  if (!listEl) return;
+  const classId = state.reviewClassFilter;
+  const quizzes = quizzesWithResults(classId, state.reviewQuizFilter);
+  const term = state.attemptSearch.trim().toLowerCase();
+  const pendingCount = state.quizAttemptsReview.filter((a) => a.theoryPending && a.classId === classId && (!state.reviewQuizFilter || a.quizId === state.reviewQuizFilter)).length;
+  const toolbar = quizzes.length ? `<div class="ws-toolbar rv-toolbar">
+      <label class="rv-search"><i class="bi bi-search" aria-hidden="true"></i><input id="attemptSearch" type="search" placeholder="Search by student name or roll number" value="${escapeHtml(state.attemptSearch)}" aria-label="Search attempts" /></label>
+      ${pendingCount ? `<button data-ai-grade-quiz-all="1" type="button" class="ws-btn"><i class="bi bi-stars" aria-hidden="true"></i> Suggest and save marks for ${pendingCount} unmarked</button>` : ""}
+    </div>` : "";
+  const sections = quizzes.map((quiz) => {
+    const sum = quizResultSummary(quiz);
+    const rows = sum.attempts
+      .filter((a) => !term || `${a.studentName || ""} ${a.studentRollNo || ""}`.toLowerCase().includes(term))
+      .sort((a, b) => byRoll(a, b) || Number(a.attemptNo || 1) - Number(b.attemptNo || 1));
+    const table = rows.length
+      ? `<div class="table-wrap rv-table"><table>
+          <thead><tr><th>Student</th><th>Score</th><th title="Correct / wrong / not answered">Answers</th><th>Submitted</th><th>Time taken</th><th title="Anti-cheat warnings during the quiz">Warnings</th><th>Status</th><th></th></tr></thead>
+          <tbody>${rows.map((a) => attemptRowHtml(quiz, a)).join("")}</tbody>
+        </table></div>`
+      : `<p class="ws-empty">${sum.attempts.length ? "No student matches the search." : "No student has attempted this quiz yet."}</p>`;
+    return `<article class="ws-detail">
+      ${quizHeadHtml(quiz, `<button type="button" class="ws-btn" data-download-quiz-results="${quiz.id}" ${canExportQuizResults(quiz.id, quiz.classId) && sum.attempts.length ? "" : "disabled"}><i class="bi bi-download" aria-hidden="true"></i> Results CSV</button>`)}
+      ${statTilesHtml([
+        { label: "Attempted", value: `${sum.attemptedEnrolled} / ${sum.enrolled.length}`, tone: "blue" },
+        { label: "Average score", value: pct(sum.avg), tone: "green" },
+        { label: "Theory to mark", value: sum.pendingTheory, tone: sum.pendingTheory ? "violet" : "" },
+        { label: "Locked", value: sum.locked, tone: sum.locked ? "amber" : "" },
+      ])}
+      ${table}
     </article>`;
   }).join("");
-  qs("#quizAttemptReviewsList").innerHTML = bulkToolbar + (cardsHtml || "<p>No quiz attempts for selected class.</p>");
+  const orphan = state.quizAttemptsReview.filter((a) => a.classId === classId && !state.quizzes.some((q) => q.id === a.quizId)).length;
+  listEl.innerHTML = toolbar + (sections || "<p class='ws-empty'>No published quizzes in this class yet.</p>")
+    + (orphan ? `<p class="meta">${orphan} older attempt${orphan === 1 ? "" : "s"} belong to a quiz that was deleted, so the answers cannot be shown. They are still in the class results CSV.</p>` : "");
 }
 
 function renderQuizzes() {
@@ -1634,14 +1707,14 @@ async function requestAiGrade(submissionId) {
   return body.review;
 }
 
-async function renderAssignments() {
-  const [submissionsSnap, enrollmentSnap] = await Promise.all([
-    getDocs(query(collection(db, "assignmentSubmissions"), where("teacherId", "==", state.me.uid))),
-    getDocs(query(collection(db, "enrollments"), where("teacherId", "==", state.me.uid))),
-  ]);
-  const submissions = submissionsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  const enrollments = enrollmentSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  await Promise.all([loadAiReviews(), loadAssignmentKeys()]);
+async function renderAssignments(reload = true) {
+  if (reload) {
+    const [subs, enr] = await Promise.all([fetchMine("assignmentSubmissions"), fetchMine("enrollments"), loadAiReviews(), loadAssignmentKeys()]);
+    state.submissions = subs;
+    state.enrollments = enr;
+  }
+  const submissions = state.submissions;
+  const enrollments = state.enrollments;
   renderAssignmentClassFilterControls(submissions, enrollments);
   const listEl = qs("#assignmentsList");
   const a = state.assignments.find((x) => x.id === state.assignmentNumberFilter);
@@ -1740,10 +1813,10 @@ async function deleteFirestorePayload(fileId) {
   await deleteDoc(doc(db, "filePayloads", safeId));
 }
 
-async function renderEvaluationStats() {
-  const evalSnap = await getDocs(query(collection(db, "evaluations"), where("teacherId", "==", state.me.uid)));
-  const evaluations = evalSnap.docs
-    .map((d) => ({ id: d.id, ...d.data() }))
+async function renderEvaluationStats(reload = true) {
+  if (reload) state.evaluations = await fetchMine("evaluations");
+  const evaluations = state.evaluations
+    .slice()
     .sort((a, b) => (b.submittedAt?.seconds || 0) - (a.submittedAt?.seconds || 0));
   const evaluationsByClass = new Map();
   evaluations.forEach((row) => {
@@ -1877,7 +1950,7 @@ async function publishDraft(draftId, { antiCheatEnabled } = {}) {
     console.error("Publish draft error:", err);
     const errorMsg = err.message || err.code || "Unknown error";
     setDraftStatus(`✗ Publish failed: ${errorMsg}`);
-    alert(`Failed to publish draft: ${errorMsg}\n\nCheck browser console for details.`);
+    notify(`Failed to publish draft: ${errorMsg}\n\nCheck browser console for details.`);
     throw err;
   }
 }
@@ -2330,7 +2403,7 @@ function wireStaticEvents() {
   qs("#parsePasteBtn").addEventListener("click", () => {
     const text = qs("#mcqPasteInput").value;
     const parsed = parsePastedQuestions(text);
-    if (!parsed.length) return alert("Could not parse pasted content. Keep one question block per paragraph.");
+    if (!parsed.length) return notify("Could not parse pasted content. Keep one question block per paragraph.");
     state.quizQuestions.push(...parsed);
     state.activeQuestionIndex = state.quizQuestions.length - parsed.length;
     renderQuestionBuilder();
@@ -2424,7 +2497,7 @@ function wireStaticEvents() {
       return true;
     });
     if (!imported.length) {
-      alert("No valid questions found for selected format. Check CSV headers.");
+      notify("No valid questions found for selected format. Check CSV headers.");
       return;
     }
     state.quizQuestions.push(...imported);
@@ -2492,12 +2565,12 @@ function wireStaticEvents() {
       } else {
         btn.textContent = originalText;
         btn.disabled = false;
-        alert("Draft was not saved. Select class/quiz and add questions first.");
+        notify("Draft was not saved. Select class/quiz and add questions first.");
       }
     } catch (err) {
       qs("#saveDraftBtn").disabled = false;
       qs("#saveDraftBtn").textContent = "Save Draft";
-      alert(err.message || "Draft save failed.");
+      notify(err.message || "Draft save failed.");
     }
   });
 
@@ -2505,7 +2578,7 @@ function wireStaticEvents() {
     const classId = qs("#quizClassId").value;
     const quizNumber = Number(qs("#quizNumber").value);
     const draft = state.quizDrafts.find((d) => d.classId === classId && Number(d.quizNumber) === quizNumber);
-    if (!draft) return alert("No draft found for selected class/quiz.");
+    if (!draft) return notify("No draft found for selected class/quiz.");
     qs("#quizDraftId").value = draft.id;
     qs("#quizTitle").value = draft.title || "";
     qs("#quizDuration").value = draft.durationMin || 10;
@@ -2552,10 +2625,10 @@ function wireStaticEvents() {
       await publishDraft(targetDraftId, { antiCheatEnabled });
       await refreshData();
       
-      alert("✓ Quiz published successfully!");
+      notify("✓ Quiz published successfully!");
     } catch (err) {
       console.error("Error publishing draft:", err);
-      alert(err.message || "Failed to publish draft. Check console for details.");
+      notify(err.message || "Failed to publish draft. Check console for details.");
     } finally {
       const btn = qs("#publishCurrentDraftBtn");
       btn.disabled = false;
@@ -2574,7 +2647,7 @@ function wireStaticEvents() {
     const classId = qs("#quizClassId").value;
     const quizNumber = Number(qs("#quizNumber").value);
     const draft = state.quizDrafts.find((d) => d.classId === classId && Number(d.quizNumber) === quizNumber);
-    if (!draft) return alert("No draft found to delete.");
+    if (!draft) return notify("No draft found to delete.");
     await deleteDoc(doc(db, "quizDrafts", draft.id));
     resetQuizEditor();
     await refreshData();
@@ -2584,7 +2657,7 @@ function wireStaticEvents() {
     const classId = qs("#quizClassId").value;
     const quizNumber = Number(qs("#quizNumber").value);
     const quiz = state.quizzes.find((q) => q.classId === classId && Number(q.quizNumber) === quizNumber);
-    if (!quiz) return alert("No saved quiz found to archive.");
+    if (!quiz) return notify("No saved quiz found to archive.");
     await updateDoc(doc(db, "quizzes", quiz.id), {
       status: "archived",
       acceptingAttempts: false,
@@ -2598,7 +2671,7 @@ function wireStaticEvents() {
     const classId = qs("#quizClassId").value;
     const quizNumber = Number(qs("#quizNumber").value);
     const quiz = state.quizzes.find((q) => q.classId === classId && Number(q.quizNumber) === quizNumber && q.status === "archived");
-    if (!quiz) return alert("No archived quiz found to restore.");
+    if (!quiz) return notify("No archived quiz found to restore.");
     await updateDoc(doc(db, "quizzes", quiz.id), {
       status: "draft",
       updatedAt: serverTimestamp(),
@@ -2627,7 +2700,7 @@ function wireStaticEvents() {
 }
 
 function wireLectureEvents() {
-  qsa("[data-edit-lecture]").forEach((btn) => {
+  fresh("[data-edit-lecture]").forEach((btn) => {
     if (btn.dataset.lectureEventBound === "true") return;
     btn.dataset.lectureEventBound = "true";
     btn.addEventListener("click", () => {
@@ -2644,7 +2717,7 @@ function wireLectureEvents() {
     });
   });
 
-  qsa("[data-del-lecture]").forEach((btn) => {
+  fresh("[data-del-lecture]").forEach((btn) => {
     if (btn.dataset.lectureEventBound === "true") return;
     btn.dataset.lectureEventBound = "true";
     btn.addEventListener("click", async () => {
@@ -2662,7 +2735,7 @@ function wireLectureEvents() {
 }
 
 function wireDynamicEvents() {
-  qsa("[data-quiz-lib-class]").forEach((btn) => {
+  fresh("[data-quiz-lib-class]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.quizLibClass = btn.dataset.quizLibClass || "";
       state.quizLibItem = "";
@@ -2671,7 +2744,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-quiz-lib-item]").forEach((btn) => {
+  fresh("[data-quiz-lib-item]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.quizLibItem = btn.dataset.quizLibItem || "";
       renderQuizLibrary();
@@ -2679,84 +2752,80 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-quiz-analytics-class]").forEach((btn) => {
+  fresh("[data-quiz-analytics-class]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.analyticsClassFilter = btn.dataset.quizAnalyticsClass || "";
       state.analyticsQuizFilter = "";
-      renderQuizClassFilterControls();
-      await renderQuizAnalytics();
+      await renderQuizAnalytics(false);
       wireDynamicEvents();
     });
   });
 
-  qsa("[data-quiz-review-class]").forEach((btn) => {
+  fresh("[data-quiz-review-class]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.reviewClassFilter = btn.dataset.quizReviewClass || "";
       state.reviewQuizFilter = "";
-      renderQuizClassFilterControls();
-      await renderQuizAttemptReviews();
+      await renderQuizAttemptReviews(false);
       wireDynamicEvents();
     });
   });
 
-  qsa("[data-quiz-analytics-quiz]").forEach((btn) => {
+  fresh("[data-quiz-analytics-quiz]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.analyticsQuizFilter = btn.dataset.quizAnalyticsQuiz || "";
-      renderQuizClassFilterControls();
-      await renderQuizAnalytics();
+      await renderQuizAnalytics(false);
       wireDynamicEvents();
     });
   });
 
-  qsa("[data-quiz-review-quiz]").forEach((btn) => {
+  fresh("[data-quiz-review-quiz]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.reviewQuizFilter = btn.dataset.quizReviewQuiz || "";
-      renderQuizClassFilterControls();
-      await renderQuizAttemptReviews();
+      await renderQuizAttemptReviews(false);
       wireDynamicEvents();
     });
   });
 
-  qsa("[data-download-quiz-results]").forEach((btn) => {
+  fresh("[data-download-quiz-results]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const quizId = btn.dataset.downloadQuizResults;
       exportQuizAttemptsCsv({ quizId });
     });
   });
 
-  qsa("[data-download-quiz-class-results]").forEach((btn) => {
+  fresh("[data-download-quiz-class-results]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const classId = btn.dataset.downloadQuizClassResults || "";
       exportQuizAttemptsCsv({ classId });
     });
   });
 
-  qsa("[data-assignment-class-filter]").forEach((btn) => {
+  fresh("[data-assignment-class-filter]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.assignmentClassFilter = btn.dataset.assignmentClassFilter || "";
       state.assignmentNumberFilter = "";
-      await renderAssignments();
+      await renderAssignments(false);
       wireDynamicEvents();
     });
   });
 
-  qsa("[data-assignment-number-filter]").forEach((btn) => {
+  fresh("[data-assignment-number-filter]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.assignmentNumberFilter = btn.dataset.assignmentNumberFilter || "";
-      await renderAssignments();
+      await renderAssignments(false);
       wireDynamicEvents();
     });
   });
 
-  qsa("[data-evaluation-class-filter]").forEach((btn) => {
+  fresh("[data-evaluation-class-filter]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.evaluationClassFilter = btn.dataset.evaluationClassFilter || "";
-      await renderEvaluationStats();
+      await renderEvaluationStats(false);
       wireDynamicEvents();
     });
   });
 
-  qsa("[data-del-class]").forEach((btn) => {
+  fresh("[data-del-class]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const classId = btn.dataset.delClass;
       const klass = state.classes.find((c) => c.id === classId);
@@ -2786,7 +2855,7 @@ function wireDynamicEvents() {
 
   wireLectureEvents();
 
-  qsa("[data-edit-draft]").forEach((btn) => {
+  fresh("[data-edit-draft]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const d = state.quizDrafts.find((x) => x.id === btn.dataset.editDraft);
       if (!d) return;
@@ -2811,7 +2880,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-publish-draft]").forEach((btn) => {
+  fresh("[data-publish-draft]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const confirmed = confirm(
         "Are you sure you want to publish this quiz?\n\n" +
@@ -2827,10 +2896,10 @@ function wireDynamicEvents() {
         btn.textContent = "Publishing...";
         await publishDraft(btn.dataset.publishDraft, { antiCheatEnabled });
         await refreshData();
-        alert("✓ Quiz published successfully!");
+        notify("✓ Quiz published successfully!");
       } catch (err) {
         console.error("Error publishing draft:", err);
-        alert(err.message || "Failed to publish quiz.");
+        notify(err.message || "Failed to publish quiz.");
       } finally {
         btn.disabled = false;
         btn.textContent = "Publish Draft";
@@ -2838,7 +2907,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-del-draft]").forEach((btn) => {
+  fresh("[data-del-draft]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!confirm("Delete this draft?")) return;
       await deleteDoc(doc(db, "quizDrafts", btn.dataset.delDraft));
@@ -2846,7 +2915,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-edit-quiz]").forEach((btn) => {
+  fresh("[data-edit-quiz]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const row = state.quizzes.find((x) => x.id === btn.dataset.editQuiz);
       if (!row) return;
@@ -2871,7 +2940,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-toggle-publish]").forEach((btn) => {
+  fresh("[data-toggle-publish]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const row = state.quizzes.find((x) => x.id === btn.dataset.togglePublish);
       if (!row) return;
@@ -2890,7 +2959,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-toggle-anticheat]").forEach((btn) => {
+  fresh("[data-toggle-anticheat]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const row = state.quizzes.find((x) => x.id === btn.dataset.toggleAnticheat);
       if (!row) return;
@@ -2903,11 +2972,11 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-toggle-start]").forEach((btn) => {
+  fresh("[data-toggle-start]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const row = state.quizzes.find((x) => x.id === btn.dataset.toggleStart);
       if (!row) return;
-      if (row.status !== "published") return alert("Publish quiz first.");
+      if (row.status !== "published") return notify("Publish quiz first.");
       await updateDoc(doc(db, "quizzes", row.id), {
         acceptingAttempts: !row.acceptingAttempts,
         startedAt: !row.acceptingAttempts ? serverTimestamp() : row.startedAt || null,
@@ -2917,7 +2986,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-toggle-archive]").forEach((btn) => {
+  fresh("[data-toggle-archive]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const row = state.quizzes.find((x) => x.id === btn.dataset.toggleArchive);
       if (!row) return;
@@ -2932,7 +3001,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-del-quiz]").forEach((btn) => {
+  fresh("[data-del-quiz]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!confirm("Delete this quiz?")) return;
       await deleteDoc(doc(db, "quizzes", btn.dataset.delQuiz));
@@ -2941,18 +3010,55 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-unlock-attempt]").forEach((btn) => {
+  const redrawAttempts = async () => {
+    await renderQuizAttemptReviews(false);
+    await renderQuizAnalytics(false);
+    wireDynamicEvents();
+  };
+
+  fresh("[data-view-attempt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.viewAttempt;
+      const attempt = state.quizAttemptsReview.find((a) => a.id === id);
+      const quiz = state.quizzes.find((q) => q.id === attempt?.quizId);
+      const detail = qs(`[data-attempt-detail="${id}"]`);
+      if (!attempt || !quiz || !detail) return;
+      const open = !state.attemptOpen.has(id);
+      if (open) state.attemptOpen.add(id); else state.attemptOpen.delete(id);
+      detail.hidden = !open;
+      detail.firstElementChild.innerHTML = open ? attemptDetailHtml(quiz, attempt) : "";
+      btn.closest("tr")?.classList.toggle("is-open", open);
+      btn.setAttribute("aria-expanded", String(open));
+      btn.innerHTML = `<i class="bi bi-${open ? "chevron-up" : "eye"}" aria-hidden="true"></i> ${open ? "Hide answers" : "View answers"}`;
+      if (open) wireDynamicEvents();
+    });
+  });
+
+  fresh("#attemptSearch").forEach((input) => {
+    let timer = null;
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        state.attemptSearch = input.value;
+        await renderQuizAttemptReviews(false);
+        wireDynamicEvents();
+        const again = qs("#attemptSearch");
+        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+      }, 250);
+    });
+  });
+
+  fresh("[data-unlock-attempt]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const attemptId = btn.dataset.unlockAttempt;
       const attempt = state.quizAttemptsReview.find((a) => a.id === attemptId);
-      if (!attempt) return alert("Attempt not found.");
-      
+      if (!attempt) return notify("Attempt not found.", "bad");
       const confirmed = confirm(
-        `Unlock ${attempt.studentName} (${attempt.studentRollNo}) to re-attempt this quiz?\n\n` +
-        "They will be able to take this quiz again."
+        `Let ${attempt.studentName} (${attempt.studentRollNo}) take this quiz again?\n\n` +
+        "Their earlier answers stay saved; they get one more attempt."
       );
       if (!confirmed) return;
-      
+      const original = btn.innerHTML;
       try {
         btn.disabled = true;
         btn.textContent = "Unlocking...";
@@ -2962,18 +3068,19 @@ function wireDynamicEvents() {
           unlockedBy: state.me.uid,
           unlockReason: attempt.locked ? "locked_attempt" : "extra_attempt_allowed",
         });
-        await refreshData();
-        alert(`✓ ${attempt.studentName} can now re-attempt this quiz.`);
+        Object.assign(attempt, { locked: false, unlockedAt: { seconds: Math.floor(Date.now() / 1000) }, unlockedBy: state.me.uid });
+        await redrawAttempts();
+        notify(`${attempt.studentName} can now take this quiz again.`, "ok");
       } catch (err) {
         console.error("Unlock error:", err);
-        alert(`Failed to unlock: ${err.message}`);
+        notify(`Could not unlock: ${err.message}`, "bad");
         btn.disabled = false;
-        btn.textContent = "🔓 Unlock for Re-attempt";
+        btn.innerHTML = original;
       }
     });
   });
 
-  qsa("[data-ai-grade-attempt]").forEach((btn) => {
+  fresh("[data-ai-grade-attempt]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const attemptId = btn.dataset.aiGradeAttempt;
       const attempt = state.quizAttemptsReview.find((a) => a.id === attemptId);
@@ -2984,11 +3091,11 @@ function wireDynamicEvents() {
         const qi = Number(el.dataset.qi);
         if (marks[qi] != null) el.value = marks[qi];
       });
-      alert("AI suggested marks filled in. Review them, then click 'Save Theory Marks'.");
+      notify("Suggested marks filled in from the model answers. Check them, then press Save theory marks.", "info");
     });
   });
 
-  qsa("[data-ai-grade-all]").forEach((btn) => {
+  fresh("[data-ai-grade-quiz-all]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const pending = state.quizAttemptsReview.filter(
         (a) => a.theoryPending
@@ -2996,9 +3103,10 @@ function wireDynamicEvents() {
           && (!state.reviewQuizFilter || a.quizId === state.reviewQuizFilter)
       );
       if (!pending.length) return;
-      if (!confirm(`AI Auto-Grade ${pending.length} pending attempt(s) using each question's Model Answer? You can still review/edit marks afterward.`)) return;
+      if (!confirm(`Suggest and save marks for ${pending.length} unmarked attempt(s), by comparing each answer with the question's model answer? You can still open any attempt and change the marks afterwards.`)) return;
       btn.disabled = true;
-      btn.textContent = "Grading...";
+      btn.textContent = "Marking...";
+      let saved = 0;
       for (const attempt of pending) {
         const quiz = state.quizzes.find((q) => q.id === attempt.quizId);
         if (!quiz) continue;
@@ -3006,24 +3114,17 @@ function wireDynamicEvents() {
         if (!Object.keys(marks).length) continue;
         const theoryScore = Object.values(marks).reduce((sum, v) => sum + Number(v || 0), 0);
         const mcqScore = Number(attempt.mcqScore ?? attempt.score ?? 0);
-        await updateDoc(doc(db, "quizAttempts", attempt.id), {
-          theoryMarks: marks,
-          theoryScore,
-          finalScore: mcqScore + theoryScore,
-          theoryPending: false,
-          reviewedBy: state.me.uid,
-          reviewedAt: serverTimestamp(),
-          aiGraded: true,
-        });
+        const update = { theoryMarks: marks, theoryScore, finalScore: mcqScore + theoryScore, theoryPending: false, reviewedBy: state.me.uid, aiGraded: true };
+        await updateDoc(doc(db, "quizAttempts", attempt.id), { ...update, reviewedAt: serverTimestamp() });
+        Object.assign(attempt, update);
+        saved += 1;
       }
-      await renderQuizAttemptReviews();
-      await renderQuizAnalytics();
-      wireDynamicEvents();
-      alert("AI Auto-Grade complete. Marks were saved — you can still edit and re-save any attempt.");
+      await redrawAttempts();
+      notify(saved ? `Marks saved for ${saved} attempt(s). Open any attempt to change them.` : "No marks could be suggested: these questions have no model answer.", saved ? "ok" : "info");
     });
   });
 
-  qsa("[data-save-attempt-review]").forEach((btn) => {
+  fresh("[data-save-attempt-review]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const attemptId = btn.dataset.saveAttemptReview;
       const attempt = state.quizAttemptsReview.find((a) => a.id === attemptId);
@@ -3039,29 +3140,29 @@ function wireDynamicEvents() {
         const raw = String(el.value || "").trim();
         const value = raw ? Number(raw) : 0;
         if (!Number.isFinite(value) || value < 0 || value > max) {
-          alert(`Invalid marks for Q${qi + 1}. Use 0 to ${max}.`);
+          notify(`Invalid marks for Q${qi + 1}. Use 0 to ${max}.`, "bad");
+          el.focus();
           return;
         }
         theoryMarks[qi] = value;
         theoryScore += value;
       }
       const mcqScore = Number(attempt.mcqScore ?? attempt.score ?? 0);
-      const finalScore = mcqScore + theoryScore;
-      await updateDoc(doc(db, "quizAttempts", attemptId), {
-        theoryMarks,
-        theoryScore,
-        finalScore,
-        theoryPending: false,
-        reviewedBy: state.me.uid,
-        reviewedAt: serverTimestamp(),
-      });
-      await renderQuizAttemptReviews();
-      await renderQuizAnalytics();
-      wireDynamicEvents();
+      const update = { theoryMarks, theoryScore, finalScore: mcqScore + theoryScore, theoryPending: false, reviewedBy: state.me.uid };
+      btn.disabled = true;
+      try {
+        await updateDoc(doc(db, "quizAttempts", attemptId), { ...update, reviewedAt: serverTimestamp() });
+      } catch (err) {
+        btn.disabled = false;
+        return notify(err.message || "Could not save the marks.", "bad");
+      }
+      Object.assign(attempt, update);
+      await redrawAttempts();
+      notify("Theory marks saved.", "ok");
     });
   });
 
-  qsa("[data-save-review]").forEach((btn) => {
+  fresh("[data-save-review]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.saveReview;
       const gradeInput = qs(`[data-grade="${id}"]`);
@@ -3069,7 +3170,7 @@ function wireDynamicEvents() {
       const total = Number(gradeInput?.dataset.total) || 100;
       const grade = Number(raw);
       if (raw === "" || !Number.isFinite(grade) || grade < 0 || grade > total) {
-        alert(`Enter a mark between 0 and ${total}.`);
+        notify(`Enter a mark between 0 and ${total}.`);
         return;
       }
       const feedback = qs(`[data-feedback="${id}"]`)?.value || "";
@@ -3083,15 +3184,18 @@ function wireDynamicEvents() {
         });
       } catch (err) {
         btn.disabled = false;
-        alert(err.message || "Could not save the mark.");
+        notify(err.message || "Could not save the mark.");
         return;
       }
-      await renderAssignments();
+      const row = state.submissions.find((x) => x.id === id);
+      if (row) Object.assign(row, { grade, feedback, status: "reviewed" });
+      await renderAssignments(false);
       wireDynamicEvents();
+      notify("Mark returned to the student.", "ok");
     });
   });
 
-  qsa("[data-save-model-answer]").forEach((btn) => {
+  fresh("[data-save-model-answer]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const assignmentId = btn.dataset.saveModelAnswer;
       const text = qs(`[data-model-answer="${assignmentId}"]`)?.value.trim() || "";
@@ -3106,14 +3210,14 @@ function wireDynamicEvents() {
         state.assignmentKeys[assignmentId] = { teacherId: state.me.uid, assignmentId, modelAnswer: text };
         btn.innerHTML = '<i class="bi bi-check2" aria-hidden="true"></i> Saved';
       } catch (err) {
-        alert(err.message || "Could not save the model answer.");
+        notify(err.message || "Could not save the model answer.");
       } finally {
         btn.disabled = false;
       }
     });
   });
 
-  qsa("[data-ai-grade]").forEach((btn) => {
+  fresh("[data-ai-grade]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.aiGrade;
       const original = btn.textContent;
@@ -3123,7 +3227,7 @@ function wireDynamicEvents() {
         const review = await requestAiGrade(id);
         state.aiReviews[id] = review;
       } catch (err) {
-        alert(err.message);
+        notify(err.message);
         btn.disabled = false;
         btn.textContent = original;
         return;
@@ -3133,7 +3237,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-ai-grade-all]").forEach((btn) => {
+  fresh("[data-ai-grade-all]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const assignmentId = btn.dataset.aiGradeAll;
       const snap = await getDocs(query(
@@ -3156,17 +3260,17 @@ function wireDynamicEvents() {
           failures.push(`${pending[i].studentName || pending[i].id}: ${err.message}`);
         }
       }
-      if (failures.length) alert(`Some submissions could not be AI-marked:\n\n${failures.join("\n")}`);
+      if (failures.length) notify(`Some submissions could not be AI-marked:\n\n${failures.join("\n")}`);
       await renderAssignments();
       wireDynamicEvents();
     });
   });
 
-  qsa("[data-bulk-download-assignment]").forEach((btn) => {
+  fresh("[data-bulk-download-assignment]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const assignmentId = btn.dataset.bulkDownloadAssignment;
       const assignment = state.assignments.find((a) => a.id === assignmentId);
-      if (!assignment) return alert("Assignment not found.");
+      if (!assignment) return notify("Assignment not found.");
 
       const submissionsSnap = await getDocs(query(
         collection(db, "assignmentSubmissions"),
@@ -3178,7 +3282,7 @@ function wireDynamicEvents() {
         .filter((s) => s.fileUrl || s.fileId)
         .sort((a, b) => String(a.studentRollNo || "").localeCompare(String(b.studentRollNo || "")));
 
-      if (!submissions.length) return alert("No submitted assignment files found.");
+      if (!submissions.length) return notify("No submitted assignment files found.");
 
       const originalText = btn.textContent;
       btn.disabled = true;
@@ -3207,7 +3311,7 @@ function wireDynamicEvents() {
         const filename = `${sanitizeFileName(className)} - A${assignment.assignmentNumber} - ${sanitizeFileName(assignment.title)} submissions.zip`;
         triggerBlobDownload(zipBlob, filename);
       } catch (err) {
-        alert(err.message || "Bulk download failed.");
+        notify(err.message || "Bulk download failed.");
       } finally {
         btn.disabled = false;
         btn.textContent = originalText;
@@ -3215,7 +3319,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-del-assignment]").forEach((btn) => {
+  fresh("[data-del-assignment]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const assignmentId = btn.dataset.delAssignment;
       const assignment = state.assignments.find((a) => a.id === assignmentId);
@@ -3246,7 +3350,7 @@ function wireDynamicEvents() {
     });
   });
 
-  qsa("[data-del-eval]").forEach((btn) => {
+  fresh("[data-del-eval]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const evaluationId = btn.dataset.delEval;
       if (!evaluationId) return;
@@ -3315,9 +3419,11 @@ function startLiveSync() {
     helpingMaterials: mine("helpingMaterials"),
   }, async (changed) => {
     if (changed.every((n) => studentWork.has(n))) {
-      await renderAssignments();
-      await renderQuizAttemptReviews();
-      await renderQuizAnalytics();
+      const jobs = [];
+      if (changed.some((n) => n !== "quizAttempts")) jobs.push(renderAssignments());
+      if (changed.includes("quizAttempts")) jobs.push(renderQuizAttemptReviews().then(() => renderQuizAnalytics(false)));
+      await Promise.all(jobs);
+      wireDynamicEvents();
     } else {
       await refreshData();
     }
@@ -3325,5 +3431,5 @@ function startLiveSync() {
 }
 
 boot().catch((err) => {
-  alert(err.message);
+  notify(err.message);
 });

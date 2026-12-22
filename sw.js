@@ -1,4 +1,9 @@
-const CACHE_NAME = "university-lms-v21";
+// Service worker: keeps a full copy of the portal on the device so pages open at once,
+// and downloads a new version in the background without interrupting anyone.
+// A new version waits until the app is reopened (or the person chooses "Update now").
+const VERSION = "v22-20261222-1";
+const CACHE_NAME = `university-lms-${VERSION}`;
+const CDN_CACHE = "university-lms-cdn-v1";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -7,53 +12,79 @@ const APP_SHELL = [
   "./student.html",
   "./certificate.html",
   "./file.html",
+  "./app.webmanifest",
   "./css/styles.css",
+  "./css/theme.css?v=20261222-1",
+  "./css/modern.css?v=20261222-1",
   "./js/firebase.js",
   "./js/auth.js",
   "./js/constants.js",
   "./js/utils.js",
-  "./js/index.js",
-  "./js/admin.js?v=20261214-1",
+  "./js/ui.js",
+  "./js/quiz-review.js",
+  "./js/index.js?v=20261222-1",
+  "./js/login-ui.js?v=20261222-1",
+  "./js/admin.js?v=20261222-1",
   "./js/admin-content.js",
   "./js/live.js",
-  "./js/teacher.js?v=20261212-1",
-  "./js/student.js?v=20261212-1",
+  "./js/teacher.js?v=20261222-1",
+  "./js/student.js?v=20261222-1",
   "./js/certificate.js",
   "./js/fileStore.js",
-  "./js/file-viewer.js",
-  "./js/pwa.js",
-  "./js/shell.js?v=20261212-1",
-  "./css/theme.css?v=20261212-1",
+  "./js/file-viewer.js?v=20261222-1",
+  "./js/pwa.js?v=20261222-1",
+  "./js/shell.js?v=20261222-1",
   "./assets/icon.svg",
   "./assets/ucp-logo.png",
-  "./assets/Founder.png"
+  "./assets/founder.jpg"
 ];
+const CDN_HOSTS = ["cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com"];
 
 self.addEventListener("install", (event) => {
+  // Download everything fresh. No skipWaiting here: people keep the version they are using.
   event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
-      .then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: "reload" }))))
   );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME && key !== CDN_CACHE).map((key) => caches.delete(key))))
       .then(() => self.clients.claim())
   );
 });
 
+async function fromCacheFirst(request, cacheName, { ignoreSearch = false } = {}) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(request, { ignoreSearch });
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (response && (response.ok || response.type === "opaque")) cache.put(request, response.clone()).catch(() => {});
+  return response;
+}
+
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-        return response;
-      })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match("./index.html")))
-  );
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+
+  if (url.origin === self.location.origin) {
+    if (url.pathname.startsWith("/api/") || url.pathname.endsWith("/sw.js") || url.pathname.endsWith("/app-version.json")) return; // always live
+    const isPage = request.mode === "navigate";
+    event.respondWith(
+      fromCacheFirst(request, CACHE_NAME, { ignoreSearch: isPage })
+        .catch(() => (isPage ? caches.match("./index.html") : Response.error()))
+    );
+    return;
+  }
+
+  // Fonts, Bootstrap and the Firebase library never change at a given address: keep them on the device.
+  if (CDN_HOSTS.includes(url.hostname) || (url.hostname === "www.gstatic.com" && url.pathname.startsWith("/firebasejs/"))) {
+    event.respondWith(fromCacheFirst(request, CDN_CACHE).catch(() => fetch(request)));
+  }
 });

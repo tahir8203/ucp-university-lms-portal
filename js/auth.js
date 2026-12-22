@@ -9,11 +9,13 @@ import {
   updatePassword,
   reauthenticateWithCredential,
   EmailAuthProvider,
+  connectAuthEmulator,
 } from "https://www.gstatic.com/firebasejs/12.9.0/firebase-auth.js";
 import {
   auth,
   db,
   firebaseConfig,
+  usingEmulator,
   doc,
   getDoc,
   getDocs,
@@ -64,6 +66,7 @@ function getProvisionerAuth(slot = 0) {
   const existing = getApps().find((a) => a.name === name);
   const app = existing || initializeApp(firebaseConfig, name);
   const pAuth = initializeAuth(app, { persistence: inMemoryPersistence });
+  if (usingEmulator) connectAuthEmulator(pAuth, "http://127.0.0.1:9099", { disableWarnings: true });
   provisionerAuths.set(slot, pAuth);
   return pAuth;
 }

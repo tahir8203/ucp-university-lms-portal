@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0d5ea8" />
+  <meta name="theme-color" content="#12123f" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="University LMS" />
   <title>University LMS - Login</title>
@@ -11,15 +11,27 @@
   <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous" />
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet" />
   <link rel="stylesheet" href="./css/styles.css" />
-  <link rel="stylesheet" href="./css/theme.css?v=20261212-1" />
+  <link rel="stylesheet" href="./css/theme.css?v=20261222-1" />
+  <link rel="stylesheet" href="./css/modern.css?v=20261222-1" />
 </head>
 <body class="app-auth">
+  <div class="splash" id="splash" aria-hidden="true">
+    <div class="splash-mark"><img src="./assets/ucp-logo.png" alt="" /><strong>University LMS</strong></div>
+  </div>
   <main class="auth-shell auth-split">
     <section class="auth-hero" aria-label="About the portal">
+      <svg class="auth-waves" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
+        <path d="M0 520 C 160 430 300 640 470 560 S 720 430 800 520 V900 H0 Z" fill="#4543e0" opacity="0.55"/>
+        <path d="M0 640 C 140 560 280 740 440 680 S 700 560 800 650 V900 H0 Z" fill="#38bdf8" opacity="0.5"/>
+        <path d="M0 720 C 170 660 300 820 480 760 S 700 680 800 740 V900 H0 Z" fill="#8b5cf6" opacity="0.75"/>
+        <path d="M0 800 C 180 750 320 880 500 830 S 720 780 800 820 V900 H0 Z" fill="#ec4899" opacity="0.8"/>
+        <circle cx="690" cy="120" r="150" fill="#4543e0" opacity="0.28"/>
+        <circle cx="90" cy="60" r="70" fill="#8b5cf6" opacity="0.22"/>
+      </svg>
       <div class="auth-hero-brand">
         <img src="./assets/ucp-logo.png" alt="" />
         <div>
@@ -28,7 +40,7 @@
         </div>
       </div>
       <div>
-        <h2>Learn, teach and track progress in one place.</h2>
+        <h2>Welcome Back</h2>
         <p>Lectures, quizzes, assignments and results for every class, on any device.</p>
         <ul class="auth-features">
           <li><i class="bi bi-play-btn" aria-hidden="true"></i><span>Lectures and helping material, organised by class</span></li>
@@ -42,69 +54,77 @@
 
     <div class="auth-panel">
     <section class="auth-card">
-      <h1>Welcome back</h1>
-      <p class="subtitle">Sign in to your account</p>
+      <h1>Sign in</h1>
+      <p class="subtitle">Choose your role and sign in to your account</p>
 
-      <div class="tabs">
-        <button id="staffTabBtn" class="tab active" type="button">Admin/Teacher</button>
-        <button id="studentTabBtn" class="tab" type="button">Student</button>
+      <div class="tabs" role="group" aria-label="Account type">
+        <button id="staffTabBtn" class="tab active" type="button"><i class="bi bi-person-workspace" aria-hidden="true"></i> Admin / Teacher</button>
+        <button id="studentTabBtn" class="tab" type="button"><i class="bi bi-mortarboard" aria-hidden="true"></i> Student</button>
       </div>
 
       <form id="staffLoginForm" class="panel">
-        <label>Email</label>
-        <input id="staffEmail" type="email" required />
-        <label>Password</label>
-        <input id="staffPassword" type="password" required minlength="6" />
+        <label for="staffEmail">Email</label>
+        <div class="field"><i class="bi bi-envelope" aria-hidden="true"></i><input id="staffEmail" type="email" required autocomplete="username" inputmode="email" placeholder="name@example.com" /></div>
+        <label for="staffPassword">Password</label>
+        <div class="field"><i class="bi bi-lock" aria-hidden="true"></i><input id="staffPassword" type="password" required minlength="6" autocomplete="current-password" placeholder="Your password" />
+          <button type="button" class="field-eye" data-eye="staffPassword" aria-label="Show password" aria-pressed="false"><i class="bi bi-eye" aria-hidden="true"></i></button></div>
+        <div class="auth-row"><button type="button" class="link-btn" data-forgot="staffForgotHint">Forgot password?</button></div>
+        <p id="staffForgotHint" class="auth-hint" hidden>Teachers: ask the admin to set a new password for you from the admin portal. Admin: use your Firebase account recovery.</p>
         <button type="submit">Login</button>
       </form>
       <details class="panel">
         <summary>New teacher? Request account approval</summary>
         <form id="teacherRequestForm">
-          <label>Full Name</label>
-          <input id="teacherReqName" type="text" required />
-          <label>Email</label>
-          <input id="teacherReqEmail" type="email" required />
-          <label>Password</label>
-          <input id="teacherReqPassword" type="password" minlength="6" required />
+          <label for="teacherReqName">Full Name</label>
+          <div class="field"><i class="bi bi-person" aria-hidden="true"></i><input id="teacherReqName" type="text" required autocomplete="name" /></div>
+          <label for="teacherReqEmail">Email</label>
+          <div class="field"><i class="bi bi-envelope" aria-hidden="true"></i><input id="teacherReqEmail" type="email" required autocomplete="email" /></div>
+          <label for="teacherReqPassword">Password</label>
+          <div class="field"><i class="bi bi-lock" aria-hidden="true"></i><input id="teacherReqPassword" type="password" minlength="6" required autocomplete="new-password" />
+            <button type="button" class="field-eye" data-eye="teacherReqPassword" aria-label="Show password" aria-pressed="false"><i class="bi bi-eye" aria-hidden="true"></i></button></div>
           <button type="submit">Create Request</button>
         </form>
       </details>
       <div id="teacherStatusBanner" class="status-banner hidden" role="status" aria-live="polite"></div>
 
       <form id="studentLoginForm" class="panel hidden">
-        <label>Teacher</label>
-        <select id="studentTeacher" required>
+        <label for="studentTeacher">Teacher</label>
+        <div class="field"><i class="bi bi-person-badge" aria-hidden="true"></i><select id="studentTeacher" required>
           <option value="">Select teacher</option>
-        </select>
-        <label>Course / Class</label>
-        <select id="studentCourse" required disabled>
+        </select></div>
+        <label for="studentCourse">Course / Class</label>
+        <div class="field"><i class="bi bi-collection" aria-hidden="true"></i><select id="studentCourse" required disabled>
           <option value="">Select class</option>
-        </select>
-        <label>Student Name</label>
-        <select id="studentNameSelect" required disabled>
+        </select></div>
+        <label for="studentNameSelect">Student Name</label>
+        <div class="field"><i class="bi bi-person" aria-hidden="true"></i><select id="studentNameSelect" required disabled>
           <option value="">Select student</option>
-        </select>
-        <label>Roll Number</label>
-        <select id="studentRollSelect" required disabled>
+        </select></div>
+        <label for="studentRollSelect">Roll Number</label>
+        <div class="field"><i class="bi bi-hash" aria-hidden="true"></i><select id="studentRollSelect" required disabled>
           <option value="">Select roll number</option>
-        </select>
-        <label>Password</label>
-        <input id="studentPassword" type="password" minlength="6" required placeholder="Enter your student password" />
+        </select></div>
+        <label for="studentPassword">Password</label>
+        <div class="field"><i class="bi bi-lock" aria-hidden="true"></i><input id="studentPassword" type="password" minlength="6" required autocomplete="current-password" placeholder="Enter your student password" />
+          <button type="button" class="field-eye" data-eye="studentPassword" aria-label="Show password" aria-pressed="false"><i class="bi bi-eye" aria-hidden="true"></i></button></div>
+        <div class="auth-row"><button type="button" class="link-btn" data-forgot="studentForgotHint">Forgot password?</button></div>
+        <p id="studentForgotHint" class="auth-hint" hidden>Ask your teacher for your password. Your teacher can see it in the class list and give it to you again.</p>
         <button type="submit">Login</button>
       </form>
 
-      <p id="authMessage" class="message"></p>
+      <p id="authMessage" class="message" role="status" aria-live="polite"></p>
     </section>
     </div>
   </main>
 
   <footer class="app-footer">
-    <img class="app-footer-photo" src="./assets/Founder.png" alt="Muhammad Tahir Mehmood" />
+    <img class="app-footer-photo" src="./assets/founder.jpg" width="44" height="44" alt="Muhammad Tahir Mehmood" />
     <p>Developed by <strong>Muhammad Tahir Mehmood</strong> (MPhil Computer Science) &mdash; Principal, Govt. School Okara | Visiting Lecturer, Punjab College Okara</p>
   </footer>
 
-  <script type="module" src="./js/index.js"></script>
-  <script src="./js/pwa.js" defer></script>
+  <script src="./js/login-ui.js?v=20261222-1"></script>
+  <script type="module" src="./js/index.js?v=20261222-1"></script>
+  <script src="./js/pwa.js?v=20261222-1" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
 </body>
 </html>

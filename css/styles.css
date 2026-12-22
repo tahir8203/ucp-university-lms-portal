@@ -689,7 +689,7 @@ summary {
 }
 
 body {
-  font-family: "Manrope", "Segoe UI", Tahoma, sans-serif;
+  font-family: "Outfit", "Segoe UI", Tahoma, sans-serif;
   color: var(--ink);
   background:
     radial-gradient(circle at 10% -10%, #dceeff 0%, transparent 34%),
@@ -1027,7 +1027,7 @@ body {
   color: var(--app-ink);
   background:
     linear-gradient(180deg, #f7fbff 0%, #f1f5fa 44%, #edf4f1 100%);
-  font-family: "Manrope", "Segoe UI", Tahoma, sans-serif;
+  font-family: "Outfit", "Segoe UI", Tahoma, sans-serif;
   letter-spacing: 0;
 }
 
