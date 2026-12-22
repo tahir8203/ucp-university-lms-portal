@@ -162,13 +162,26 @@ export function attemptReviewHtml(quiz, attempt, { who = "teacher" } = {}) {
   return `${edited}<ol class="rv-list">${items}</ol>`;
 }
 
+/**
+ * An attempt that got the last warning but was not stopped. Before the fix of 22 Dec 2026 this
+ * could happen when the automatic submit failed (no internet at that moment) or after a reload.
+ */
+export function overLimitNote(attempt) {
+  const warnings = Number(attempt?.antiCheatViolationCount ?? attempt?.focusLossCount ?? 0);
+  if (!warnings || attempt?.submitReason === "anti_cheat") return "";
+  const limit = Number(attempt?.antiCheatLimit || 3);
+  return warnings >= limit ? `Reached ${warnings} warnings but the quiz was not stopped` : "";
+}
+
 /** Small row of figures above a review: score, right / wrong / skipped, time, warnings. */
 const questionsOf = (quiz) => (quiz?.questions || []).length > 0;
 
-export function attemptSummaryHtml(quiz, attempt) {
+export function attemptSummaryHtml(quiz, attempt, { who = "student" } = {}) {
   const t = attemptTotals(quiz, attempt);
   const time = formatDuration(attempt?.durationSec);
   const warnings = Number(attempt?.antiCheatViolationCount ?? attempt?.focusLossCount ?? 0);
+  const limit = Number(attempt?.antiCheatLimit || 0);
+  const away = formatDuration(attempt?.timeAwaySec);
   const reason = submitReasonLabel(attempt?.submitReason);
   const chips = [
     `<span class="rv-chip strong">${t.final} / ${t.total} · ${t.percent}%</span>`,
@@ -177,13 +190,16 @@ export function attemptSummaryHtml(quiz, attempt) {
     `<span class="rv-chip"><i class="bi bi-dash-circle" aria-hidden="true"></i> ${t.skipped} not answered</span>`,
     t.theoryTotal ? `<span class="rv-chip">Short questions: ${attempt?.theoryPending ? "to be marked" : `${t.theory} / ${t.theoryTotal}`}</span>` : "",
     `<span class="rv-chip"><i class="bi bi-stopwatch" aria-hidden="true"></i> ${time ? `Time taken ${time}` : "Time taken not recorded"}</span>`,
-    attempt?.antiCheatEnabled === false ? `<span class="rv-chip">Anti-cheat off</span>`
-      : `<span class="rv-chip ${warnings ? "warn" : ""}"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> ${warnings} anti-cheat warning${warnings === 1 ? "" : "s"}</span>`,
+    // Warnings are shown whenever there are any, also on an attempt saved as "anti-cheat off".
+    attempt?.antiCheatEnabled === false && !warnings ? `<span class="rv-chip">Anti-cheat off</span>`
+      : `<span class="rv-chip ${warnings ? "warn" : ""}"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> ${warnings}${limit ? ` of ${limit}` : ""} anti-cheat warning${warnings === 1 && !limit ? "" : "s"}</span>`,
+    Number(attempt?.timeAwaySec) > 0 ? `<span class="rv-chip warn"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> Away from the quiz screen ${away}</span>` : "",
+    who === "teacher" && overLimitNote(attempt) ? `<span class="rv-chip bad">${escapeHtml(overLimitNote(attempt))}</span>` : "",
     reason ? `<span class="rv-chip">${escapeHtml(reason)}</span>` : "",
     // Marks saved at submit time can differ from the answers (older attempts counted a blank question as option A).
     attempt && questionsOf(quiz) && Number(attempt.mcqScore ?? attempt.score ?? t.mcq) !== t.mcq ? `<span class="rv-chip warn">Saved earlier as ${Number(attempt.mcqScore ?? attempt.score)} MCQ marks; recounted from the answers</span>` : "",
   ].filter(Boolean).join("");
   const log = Array.isArray(attempt?.violationLog) && attempt.violationLog.length
-    ? `<details class="rv-log"><summary>Anti-cheat warnings in detail</summary><ul>${attempt.violationLog.map((v) => `<li>${escapeHtml(formatDuration(v.t) || "0s")} into the quiz: ${escapeHtml(v.r || "Warning")}</li>`).join("")}</ul></details>` : "";
+    ? `<details class="rv-log"><summary>Anti-cheat warnings in detail</summary><ul>${attempt.violationLog.map((v) => `<li>${escapeHtml(formatDuration(v.t) || "0s")} into the quiz: ${escapeHtml(v.r || "Warning")}${v.a !== undefined ? ` <span class="meta">(away ${escapeHtml(formatDuration(v.a) || "0s")})</span>` : ""}</li>`).join("")}</ul></details>` : "";
   return `<div class="rv-chips">${chips}</div>${log}`;
 }

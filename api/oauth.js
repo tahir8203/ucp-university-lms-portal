@@ -83,7 +83,7 @@ function errorPage(res, message) {
 function authorizePage(res, params) {
   const data = JSON.stringify(params).replace(/</g, "\\u003c");
   const inner = `
-<div class="brand"><img src="/assets/icon.svg" alt="" onerror="this.remove()"><h1>University LMS</h1></div>
+<div class="brand"><img src="/assets/icon-192.png" alt="" onerror="this.remove()"><h1>University LMS</h1></div>
 <p>Sign in with your <strong>teacher or admin</strong> portal account to let Claude manage your classes, quizzes and assignments.</p>
 <form id="f" autocomplete="on">
   <label for="email">Email</label><input id="email" type="email" autocomplete="username" required>

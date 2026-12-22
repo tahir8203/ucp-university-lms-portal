@@ -9,7 +9,7 @@
   },
   "android": {
     "allowMixedContent": false,
-    "appendUserAgent": "UniversityLMSApp/1.1",
+    "appendUserAgent": "UniversityLMSApp/1.1.1",
     "backgroundColor": "#12123f"
   },
   "plugins": {

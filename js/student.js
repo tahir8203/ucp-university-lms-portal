@@ -324,7 +324,7 @@ function renderQuizzesList() {
         <li><i class="bi bi-list-check" aria-hidden="true"></i> ${(q.questions || []).length} questions · ${total} marks</li>
         <li><i class="bi bi-stopwatch" aria-hidden="true"></i> ${Number(q.durationMin || 0)} minutes</li>
         <li><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Attempts ${attemptsUsed}/${limitCount}</li>
-        <li><i class="bi bi-shield-check" aria-hidden="true"></i> Anti-cheat ${q.antiCheatEnabled ? "on" : "off"}</li>
+        <li><i class="bi bi-shield-check" aria-hidden="true"></i> Anti-cheat ${q.antiCheatEnabled !== false ? "on" : "off"}</li>
       </ul>
       <div class="inline-actions">
         ${canAttempt ? `<button data-start-quiz="${q.id}" type="button" class="btn-primary-solid"><i class="bi bi-play-fill" aria-hidden="true"></i> Start quiz</button>` : `<span class="meta">${blocked}</span>`}
@@ -370,6 +370,12 @@ function persistQuizRuntime() {
       questionSecondsLeft: quizRuntime.questionSecondsLeft,
       violations: quizRuntime.violations,
       violationLog: quizRuntime.violationLog,
+      antiCheat: quizRuntime.antiCheat,
+      antiCheatLimit: quizRuntime.antiCheatLimit,
+      stopped: quizRuntime.stopped,
+      stoppedAtMs: quizRuntime.stoppedAtMs,
+      awaySinceMs: quizRuntime.awaySinceMs,
+      awayMs: quizRuntime.awayMs,
       startedAtMs: quizRuntime.startedAtMs,
       endAtMs: quizRuntime.endAtMs,
     }));
@@ -410,34 +416,74 @@ function getAntiCheatLimit(quiz) {
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3;
 }
 
+// Anti-cheat. The setting and the limit are fixed when the attempt starts (quizRuntime.antiCheat,
+// quizRuntime.antiCheatLimit) and are saved with the answers, so a reload or a change made by
+// the teacher in the middle of the quiz cannot switch it off for an attempt that is running.
+function antiCheatWarningText() {
+  const limit = quizRuntime.antiCheatLimit;
+  const n = Number(quizRuntime.violations || 0);
+  const left = limit - n;
+  return `Warning ${n} of ${limit}. ${left === 1 ? "One more and the quiz stops." : `The quiz stops at warning ${limit}.`}`;
+}
+
+// One absence is one warning, however many events the browser sends for it. The time away is
+// written into the warning when the student comes back.
+function noteQuizReturn() {
+  if (!quizRuntime || !quizRuntime.awaySinceMs) return;
+  if (document.visibilityState !== "visible") return;
+  const awayMs = Math.max(0, Date.now() - quizRuntime.awaySinceMs);
+  quizRuntime.awaySinceMs = 0;
+  quizRuntime.lastReturnMs = Date.now();
+  quizRuntime.awayMs = Number(quizRuntime.awayMs || 0) + awayMs;
+  const log = quizRuntime.violationLog || [];
+  const last = log[log.length - 1];
+  if (last && last.leave) last.a = Math.round(awayMs / 1000);
+  persistQuizRuntime();
+}
+
+function stopQuizForAntiCheat() {
+  if (!quizRuntime) return;
+  if (!quizRuntime.stopped) {
+    quizRuntime.stopped = true;
+    quizRuntime.stoppedAtMs = Date.now();
+  }
+  persistQuizRuntime();
+  renderQuizAttemptArea();
+  submitQuiz({ skipConfirm: true, reason: "anti_cheat" });
+}
+
 function attachAntiCheat() {
-  if (!quizRuntime?.quiz?.antiCheatEnabled) return;
-  const limit = getAntiCheatLimit(quizRuntime.quiz);
-  let lastFocusLossMs = 0;
-  const reportViolation = (reason, focusLoss = false) => {
-    if (!quizRuntime || quizRuntime.submitting) return;
+  if (!quizRuntime?.antiCheat) return;
+  const limit = quizRuntime.antiCheatLimit;
+  const reportViolation = (reason, leave = false) => {
+    if (!quizRuntime || quizRuntime.submitting || quizRuntime.stopped) return;
     const now = Date.now();
-    // Leaving the page fires both "hidden" and "blur": count that as one warning, not two.
-    if (focusLoss) {
-      if (now - lastFocusLossMs < 2000) return;
-      lastFocusLossMs = now;
+    if (leave) {
+      if (quizRuntime.awaySinceMs) return;                          // still the same absence
+      if (now - Number(quizRuntime.lastReturnMs || 0) < 1000) return; // late event from the absence that just ended
+      quizRuntime.awaySinceMs = now;
     }
     quizRuntime.violations = Number(quizRuntime.violations || 0) + 1;
-    quizRuntime.violationLog = [...(quizRuntime.violationLog || []), { r: reason, t: Math.round((now - quizRuntime.startedAtMs) / 1000) }].slice(-25);
+    const entry = { r: reason, t: Math.round((now - quizRuntime.startedAtMs) / 1000) };
+    if (leave) entry.leave = true;
+    quizRuntime.violationLog = [...(quizRuntime.violationLog || []), entry].slice(-25);
     persistQuizRuntime();
-    const msg = qs("#quizAntiCheatMsg");
     if (quizRuntime.violations >= limit) {
-      if (msg) msg.textContent = "Quiz stopped and submitted: too many anti-cheat warnings.";
-      submitQuiz({ skipConfirm: true, reason: "anti_cheat" });
+      stopQuizForAntiCheat();
       return;
     }
-    if (msg) msg.textContent = `Warning ${quizRuntime.violations} of ${limit}: ${reason} At ${limit} warnings the quiz is submitted automatically.`;
+    const text = `${reason} ${antiCheatWarningText()}`;
+    const msg = qs("#quizAntiCheatMsg");
+    if (msg) { msg.className = "bad"; msg.textContent = text; }
+    notify(text, "bad");
   };
   antiCheatHandlers = {
     visibility: () => {
       if (document.visibilityState !== "visible") reportViolation("You left the quiz screen.", true);
+      else noteQuizReturn();
     },
     blur: () => reportViolation("You left the quiz screen.", true),
+    back: () => noteQuizReturn(),
     copy: (e) => {
       e.preventDefault();
       reportViolation("Copying is not allowed during the quiz.");
@@ -452,15 +498,24 @@ function attachAntiCheat() {
   };
   document.addEventListener("visibilitychange", antiCheatHandlers.visibility);
   window.addEventListener("blur", antiCheatHandlers.blur);
+  window.addEventListener("focus", antiCheatHandlers.back);
+  // Some phones do not send "focus" when the student comes back: touching the quiz means they are back.
+  document.addEventListener("pointerdown", antiCheatHandlers.back, true);
+  document.addEventListener("keydown", antiCheatHandlers.back, true);
   document.addEventListener("copy", antiCheatHandlers.copy);
   document.addEventListener("paste", antiCheatHandlers.paste);
   document.addEventListener("contextmenu", antiCheatHandlers.contextmenu);
+  // The page was closed or reloaded while the student was away: that absence ends now.
+  noteQuizReturn();
 }
 
 function detachAntiCheat() {
   if (!antiCheatHandlers) return;
   document.removeEventListener("visibilitychange", antiCheatHandlers.visibility);
   window.removeEventListener("blur", antiCheatHandlers.blur);
+  window.removeEventListener("focus", antiCheatHandlers.back);
+  document.removeEventListener("pointerdown", antiCheatHandlers.back, true);
+  document.removeEventListener("keydown", antiCheatHandlers.back, true);
   document.removeEventListener("copy", antiCheatHandlers.copy);
   document.removeEventListener("paste", antiCheatHandlers.paste);
   document.removeEventListener("contextmenu", antiCheatHandlers.contextmenu);
@@ -492,6 +547,14 @@ function startQuiz(quizId, saved = null) {
     questionSecondsLeft: fit(saved?.questionSecondsLeft, (i) => getQuestionTimerSeconds(quiz.questions[i])),
     violations: Number(saved?.violations || 0),
     violationLog: Array.isArray(saved?.violationLog) ? saved.violationLog : [],
+    // Anti-cheat that was on when the attempt started stays on until it is submitted.
+    antiCheat: !!saved?.antiCheat || quiz.antiCheatEnabled !== false,
+    antiCheatLimit: saved?.antiCheat && Number(saved.antiCheatLimit) >= 1 ? Math.floor(Number(saved.antiCheatLimit)) : getAntiCheatLimit(quiz),
+    stopped: !!saved?.stopped,
+    stoppedAtMs: Number(saved?.stoppedAtMs || 0),
+    awaySinceMs: Number(saved?.awaySinceMs || 0),
+    awayMs: Number(saved?.awayMs || 0),
+    lastReturnMs: 0,
     startedAtMs,
     secondsLeft: totalSeconds,
     endAtMs: saved?.endAtMs || startedAtMs + totalSeconds * 1000,
@@ -516,6 +579,11 @@ function startQuiz(quizId, saved = null) {
     const elapsedSec = Math.max(0, (now - quizRuntime.lastTickMs) / 1000);
     quizRuntime.lastTickMs = now;
     quizRuntime.secondsLeft = Math.max(0, (quizRuntime.endAtMs - now) / 1000);
+    if (quizRuntime.stopped) {
+      // Stopped by anti-cheat: nothing can be answered any more, the answers are sent until they arrive.
+      if (now >= quizRuntime.autoRetryAtMs) submitQuiz({ skipConfirm: true, reason: "anti_cheat" });
+      return;
+    }
     const i = quizRuntime.idx;
     const hasQuestionTimer = getQuestionTimerSeconds(quizRuntime.quiz.questions[i]) > 0;
     if (hasQuestionTimer && quizRuntime.questionSecondsLeft[i] > 0) {
@@ -566,7 +634,11 @@ function resumeSavedQuiz() {
     }
     qs("#student-quizzes-tab")?.click();
     startQuiz(saved.quizId, saved);
-    if (Date.now() >= saved.endAtMs) {
+    if (quizRuntime.stopped || (quizRuntime.antiCheat && quizRuntime.violations >= quizRuntime.antiCheatLimit)) {
+      // The quiz had already reached the last warning: reloading the page does not open it again.
+      notify("This quiz was stopped by anti-cheat. Your saved answers are being submitted.", "info");
+      stopQuizForAntiCheat();
+    } else if (Date.now() >= saved.endAtMs) {
       notify("The time for your quiz ran out while you were away. Your saved answers are being submitted.", "info");
       submitQuiz({ skipConfirm: true, reason: "resume_expired" });
     } else {
@@ -579,6 +651,20 @@ function resumeSavedQuiz() {
 function renderQuizAttemptArea() {
   if (!quizRuntime) {
     qs("#quizAttemptArea").innerHTML = "";
+    return;
+  }
+  if (quizRuntime.stopped) {
+    const limit = quizRuntime.antiCheatLimit;
+    qs("#quizAttemptArea").innerHTML = `<article class="item quiz-attempt-card quiz-stopped">
+      <div class="quiz-stopped-head"><i class="bi bi-shield-x" aria-hidden="true"></i><div>
+        <h4>Quiz stopped</h4>
+        <p>${escapeHtml(quizRuntime.quiz.title)}</p>
+      </div></div>
+      <p>You reached ${limit} anti-cheat warning${limit === 1 ? "" : "s"}, so this quiz was stopped. No more questions can be answered. The answers you had given are sent to your teacher.</p>
+      <p id="quizAntiCheatMsg" class="meta" role="status">Sending your answers...</p>
+      <div class="quiz-attempt-actions"><button id="quizResendBtn" type="button" class="quiz-submit-btn" hidden><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Send now</button></div>
+    </article>`;
+    qs("#quizResendBtn")?.addEventListener("click", () => submitQuiz({ skipConfirm: true, reason: "anti_cheat" }));
     return;
   }
   const q = quizRuntime.quiz.questions[quizRuntime.idx];
@@ -602,7 +688,7 @@ function renderQuizAttemptArea() {
   const isAnswered = (a) => a !== null && String(a).trim() !== "";
   const answeredCount = quizRuntime.answers.filter(isAnswered).length;
   const progressPct = Math.round((answeredCount / total) * 100);
-  const limit = getAntiCheatLimit(quizRuntime.quiz);
+  const limit = quizRuntime.antiCheatLimit;
   const warned = Number(quizRuntime.violations || 0);
   const dots = quizRuntime.quiz.questions.map((_, i) => `<button type="button" class="quiz-dot${i === quizRuntime.idx ? " is-current" : ""}${isAnswered(quizRuntime.answers[i]) ? " is-answered" : ""}" data-goto-q="${i}" aria-label="Question ${i + 1}${isAnswered(quizRuntime.answers[i]) ? ", answered" : ""}">${i + 1}</button>`).join("");
   qs("#quizAttemptArea").innerHTML = `<article class="item quiz-attempt-card">
@@ -615,7 +701,7 @@ function renderQuizAttemptArea() {
     </div>
     <div class="quiz-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${answeredCount}"><div class="quiz-progress-fill" style="width:${progressPct}%"></div></div>
     <p class="quiz-attempt-qno"><strong>Question ${quizRuntime.idx + 1} of ${total}</strong> <span class="meta">· ${answeredCount} answered</span></p>
-    <p id="quizAntiCheatMsg" class="bad" role="alert">${warned ? `Warning ${warned} of ${limit}. At ${limit} warnings the quiz is submitted automatically.` : ""}</p>
+    <p id="quizAntiCheatMsg" class="bad" role="alert">${quizRuntime.antiCheat && warned ? antiCheatWarningText() : ""}</p>
     <div class="quiz-attempt-prompt">${prompt}</div>
     ${q.imageDataUrl ? `<p><img src="${q.imageDataUrl}" alt="question image" class="quiz-attempt-image"></p>` : ""}
     <div class="quiz-options-list">${options}</div>
@@ -628,7 +714,7 @@ function renderQuizAttemptArea() {
     </div>
     <div class="quiz-nav" aria-label="Jump to a question">${dots}</div>
     <div class="quiz-nav-foot">
-      ${quizRuntime.quiz.antiCheatEnabled ? `<span class="meta"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> Stay on this screen. Leaving it counts as a warning (${limit} allowed).</span>` : "<span></span>"}
+      ${quizRuntime.antiCheat ? `<span class="meta"><i class="bi bi-shield-exclamation" aria-hidden="true"></i> Stay on this screen. Every time you leave it, copy or paste, you get a warning. The quiz stops at warning ${limit}.</span>` : "<span></span>"}
       ${isLast ? "" : `<button id="submitQuizBtn" type="button" class="quiz-submit-early">Finish and submit</button>`}
     </div>
   </article>`;
@@ -700,10 +786,11 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
   runtime.submitting = true;
   const quiz = runtime.quiz;
   const answers = [...runtime.answers];
-  const submitBtns = qsa("#submitQuizBtn, #nextQBtn, #prevQBtn");
+  if (runtime.stopped) reason = "anti_cheat";
+  const submitBtns = qsa("#submitQuizBtn, #nextQBtn, #prevQBtn, #quizResendBtn");
   submitBtns.forEach((b) => { b.disabled = true; });
   const statusEl = qs("#quizAntiCheatMsg");
-  if (statusEl && reason !== "anti_cheat") { statusEl.className = "meta"; statusEl.textContent = "Submitting your answers..."; }
+  if (statusEl) { statusEl.className = "meta"; statusEl.textContent = runtime.stopped ? "Sending your answers..." : "Submitting your answers..."; }
   // One fixed document id per attempt, so sending twice (slow network, retry) can never create two attempts.
   const attemptRef = doc(db, "quizAttempts", `${quiz.id}_${keyForDoc(state.student.key)}_n${runtime.attemptSeq}`);
   try {
@@ -726,8 +813,11 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
 
     // If anti-cheat is enabled, lock the quiz for this student if violations detected
     const antiCheatTriggered = Number(runtime.violations || 0) > 0;
-    const shouldLock = !!quiz.antiCheatEnabled && antiCheatTriggered;
-    const durationSec = Math.max(0, Math.round((Date.now() - runtime.startedAtMs) / 1000));
+    const shouldLock = !!runtime.antiCheat && antiCheatTriggered;
+    // A stopped quiz ended when it was stopped, however long sending takes afterwards.
+    const endedAtMs = runtime.stoppedAtMs || Date.now();
+    const durationSec = Math.max(0, Math.round((endedAtMs - runtime.startedAtMs) / 1000));
+    const awayMs = Number(runtime.awayMs || 0) + (runtime.awaySinceMs ? Math.max(0, endedAtMs - runtime.awaySinceMs) : 0);
     const attemptData = {
       quizId: quiz.id,
       classId: quiz.classId,
@@ -745,12 +835,14 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
       totalGradable,
       totalTheoryPossible,
       totalPossible,
-      antiCheatEnabled: !!quiz.antiCheatEnabled,
+      antiCheatEnabled: !!runtime.antiCheat,
+      antiCheatLimit: runtime.antiCheatLimit,
       antiCheatTriggered,
       locked: shouldLock,
       antiCheatViolationCount: runtime.violations || 0,
-      focusLossCount: runtime.violations || 0,
-      violationLog: runtime.violationLog || [],
+      focusLossCount: (runtime.violationLog || []).filter((v) => v.leave).length,
+      timeAwaySec: Math.round(awayMs / 1000),
+      violationLog: (runtime.violationLog || []).map((v) => ({ r: v.r, t: v.t, ...(v.a !== undefined ? { a: v.a } : {}) })),
       startedAtMs: runtime.startedAtMs,
       durationSec,
       timeAllowedSec: Number(quiz.durationMin || 1) * 60,
@@ -813,6 +905,8 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
       renderQuizAttemptArea();
       const msg = qs("#quizAntiCheatMsg");
       if (msg) { msg.className = "bad"; msg.textContent = text; }
+      const resend = qs("#quizResendBtn");
+      if (resend) resend.hidden = false;
     }
     if (!auto) notify(text, "bad");
   }

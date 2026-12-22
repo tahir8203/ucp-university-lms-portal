@@ -488,3 +488,80 @@ html.in-app .app-auth .app-footer { display: none; }
   border: 0 !important; box-shadow: none !important; background: transparent !important; border-radius: 0 !important;
 }
 .rv-search:focus-within { border-color: var(--primary); box-shadow: 0 0 0 4px rgba(69, 67, 224, 0.14); }
+
+/* Quiz results (Analytics, Attempt Reviews): the page itself scrolls. No scroll box inside
+   another scroll box. Where the attempts table does not fit (phones, tablets, small laptops)
+   each attempt is a card, so every value and both buttons stay inside the screen. */
+#quizAnalyticsList, #quizAttemptReviewsList { max-height: none; overflow: visible; padding-right: 0; }
+.rv-table { max-height: none; }
+@media (max-width: 1240px) {
+  .rv-table { container-type: normal; overflow: visible; border: 0 !important; background: transparent !important; }
+  .rv-table table, .rv-table tbody, .rv-table tr, .rv-table td { display: block; width: 100%; max-width: 100%; box-sizing: border-box; }
+  .rv-table table { min-width: 0; }
+  .rv-table thead { display: none; }
+  .rv-table tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; align-items: start; }
+  .rv-row { border: 1px solid var(--line); border-radius: 16px; background: #fff; padding: 10px 12px; margin-top: 0; }
+  .rv-row td { display: flex !important; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 12px; padding: 5px 0 !important; border: 0 !important; background: transparent !important; text-align: right; min-width: 0; overflow-wrap: anywhere; }
+  .rv-row td::before { content: attr(data-label); color: var(--muted); font-size: 0.78rem; font-weight: 600; text-align: left; flex: none; margin-right: auto; }
+  .rv-row td > * { min-width: 0; }
+  .rv-row td:first-child { display: block !important; text-align: left; padding-bottom: 8px !important; }
+  .rv-row td:first-child::before { display: none; }
+  .rv-row .qb-bar { display: none; }
+  .rv-row .rv-count { margin-right: 0; }
+  .rv-row .rv-actions { justify-content: flex-start; gap: 8px; padding-top: 10px !important; white-space: normal; }
+  .rv-row .rv-actions::before { display: none; }
+  .rv-row .rv-actions .ws-btn, .rv-row .rv-actions .ws-btn + .ws-btn { margin: 0; }
+  .rv-row.is-open { grid-column: 1 / -1; border-color: var(--primary); border-bottom-left-radius: 0; border-bottom-right-radius: 0; background: var(--primary-soft); }
+  .rv-row.is-open td { background: transparent !important; }
+  .rv-table tr.rv-detail { grid-column: 1 / -1; margin-top: -10px; }
+  .rv-table tr.rv-detail[hidden] { display: none; }
+  .rv-detail > td { border: 1px solid var(--primary) !important; border-top: 0 !important; border-radius: 0 0 16px 16px; }
+  .rv-detail-body { position: static; width: auto; max-width: none; padding: 12px; }
+}
+
+/* Laptop widths: the table is made compact so it fits without scrolling sideways. */
+@media (min-width: 1241px) {
+  .rv-table table { min-width: 0; }
+  .rv-table .status-badge { white-space: normal; text-align: center; }
+  .rv-table .rv-actions { white-space: nowrap; }
+}
+@media (min-width: 1241px) and (max-width: 1540px) {
+  .rv-table th, .rv-table td { padding: 9px 9px; }
+  .rv-table .rv-actions [data-unlock-attempt] .btn-label { display: none; }
+  .rv-table .rv-actions [data-unlock-attempt] { padding: 6px 10px; }
+}
+
+/* Quiz stopped by anti-cheat (student) */
+.quiz-stopped { border-top: 4px solid var(--danger) !important; }
+.quiz-stopped-head { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+.quiz-stopped-head > i { font-size: 2rem; line-height: 1; color: var(--danger); }
+.quiz-stopped-head h4 { margin: 0; color: var(--danger); }
+.quiz-stopped-head p { margin: 2px 0 0; color: var(--muted); }
+
+/* Quiz / assignment picker strip: each entry keeps its own width and the strip scrolls sideways,
+   so names are not broken in the middle of a word and the small text does not run into the next entry. */
+.item-tabs .item-tab { flex: none; width: auto !important; max-width: 86vw; }
+.item-tab-name { white-space: nowrap; }
+.item-tab-meta { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* Android app: "Check for app update" in the menu and on the login screen, and the update dialog. */
+.sidebar-app { margin-top: 6px; padding-top: 4px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.sidebar .sidebar-app-btn {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px !important; padding: 8px 12px !important;
+  border: 0 !important; border-radius: 12px !important; background: transparent !important; box-shadow: none !important;
+  color: rgba(255, 255, 255, 0.78) !important; font-size: 0.9rem !important; font-weight: 500; text-align: left !important;
+  justify-content: flex-start !important; transform: none !important;
+}
+.sidebar .sidebar-app-btn:hover { background: rgba(255, 255, 255, 0.08) !important; color: #fff !important; }
+.sidebar .sidebar-app-btn i { color: rgba(255, 255, 255, 0.6); font-size: 1.05rem; }
+.sidebar .sidebar-app-btn span { flex: 1; }
+.sidebar-app-btn .app-ver { font-style: normal; font-size: 0.72rem; font-weight: 600; color: rgba(255, 255, 255, 0.5); white-space: nowrap; }
+.sidebar-app-btn.has-update .app-ver { padding: 3px 9px; border-radius: 999px; background: #fff; color: var(--primary-strong); }
+.auth-app-ver { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 14px 0 0; font-size: 0.82rem; color: var(--muted); }
+.auth-app-ver.has-update .app-ver { font-weight: 700; color: var(--primary); }
+.app-upd-steps { margin: 4px 0 10px; padding-left: 20px; }
+.app-upd-steps li { margin-bottom: 6px; }
+.app-upd-notes { color: var(--ink-2); }
+
+/* Assignment submissions: the table scrolls sideways only; up and down it moves with the page. */
+.table-wrap.ws-table { max-height: none; }

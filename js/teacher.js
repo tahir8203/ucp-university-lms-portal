@@ -23,7 +23,7 @@ import {
 } from "./firebase.js";
 import { uploadFileToFirestore, fileHref, loadFilePayload } from "./fileStore.js";
 import { watchLive } from "./live.js";
-import { attemptTotals, attemptStatus, attemptReviewHtml, attemptSummaryHtml, questionStats, formatDuration, submitReasonLabel, plainText } from "./quiz-review.js";
+import { attemptTotals, attemptStatus, attemptReviewHtml, attemptSummaryHtml, questionStats, formatDuration, submitReasonLabel, plainText, overLimitNote } from "./quiz-review.js";
 import { notify, confirmDialog } from "./ui.js";
 
 const state = {
@@ -501,7 +501,7 @@ function exportQuizAttemptsCsv({ classId = "", quizId = "" } = {}) {
   }
 
   const lines = [
-    "className,quizTitle,quizNumber,studentName,studentRollNo,attemptNo,submittedAt,mcqScore,theoryScore,finalScore,totalPossible,theoryPending,percent,correct,wrong,notAnswered,timeTaken,antiCheatWarnings,status,howSubmitted",
+    "className,quizTitle,quizNumber,studentName,studentRollNo,attemptNo,submittedAt,mcqScore,theoryScore,finalScore,totalPossible,theoryPending,percent,correct,wrong,notAnswered,timeTaken,antiCheatWarnings,status,howSubmitted,timeAwayFromQuiz",
     ...attempts.map((a) => {
       const quiz = quizzes.get(a.quizId);
       const className = classNameById(a.classId);
@@ -526,6 +526,7 @@ function exportQuizAttemptsCsv({ classId = "", quizId = "" } = {}) {
         escapeCsvCell(Number(a.antiCheatViolationCount ?? a.focusLossCount ?? 0)),
         escapeCsvCell(attemptStatus(a).label),
         escapeCsvCell(submitReasonLabel(a.submitReason) || "not recorded"),
+        escapeCsvCell(a.timeAwaySec === undefined ? "not recorded" : (formatDuration(a.timeAwaySec) || "0s")),
       ].join(",");
     }),
   ];
@@ -1524,7 +1525,8 @@ async function renderQuizAnalytics(reload = false) {
     const stats = questionStats(quiz, sum.latest);
     const canExport = canExportQuizResults(quiz.id, quiz.classId);
     const breakdown = stats.map((q, i) => {
-      const text = escapeHtml(plainText(quiz.questions[i].promptHtml || quiz.questions[i].text || "").slice(0, 140));
+      const full = plainText(quiz.questions[i].promptHtml || quiz.questions[i].text || "");
+      const text = escapeHtml(full.length > 160 ? `${full.slice(0, 157).trimEnd()}...` : full);
       if (q.theory) {
         return `<li class="qb-row"><span class="qb-no">Q${i + 1}</span><div class="qb-main"><p class="qb-text">${text}</p><p class="meta">Short question · answered by ${q.answered} of ${q.total}</p></div></li>`;
       }
@@ -1572,7 +1574,7 @@ function attemptDetailHtml(quiz, a) {
       </div>
       ${hasModelAnswers ? "" : "<p class='meta small'>Add a model answer to the short questions to get suggested marks.</p>"}`
     : "";
-  return `<div class="rv-detail-body">${attemptSummaryHtml(quiz, a)}${attemptReviewHtml(quiz, a, { who: "teacher" })}${marking}</div>`;
+  return `<div class="rv-detail-body">${attemptSummaryHtml(quiz, a, { who: "teacher" })}${attemptReviewHtml(quiz, a, { who: "teacher" })}${marking}</div>`;
 }
 
 function attemptRowHtml(quiz, a) {
@@ -1582,7 +1584,7 @@ function attemptRowHtml(quiz, a) {
   const time = formatDuration(a.durationSec);
   const open = state.attemptOpen.has(a.id);
   const unlock = canUnlockAttempt(a, quiz)
-    ? `<button data-unlock-attempt="${a.id}" type="button" class="ws-btn" title="Let this student take the quiz again"><i class="bi bi-unlock" aria-hidden="true"></i> Allow re-attempt</button>` : "";
+    ? `<button data-unlock-attempt="${a.id}" type="button" class="ws-btn" title="Allow re-attempt: let this student take the quiz again" aria-label="Allow re-attempt"><i class="bi bi-unlock" aria-hidden="true"></i><span class="btn-label"> Allow re-attempt</span></button>` : "";
   const tone = t.percent >= 70 ? "ok" : t.percent >= 40 ? "warn" : "bad";
   return `<tr class="rv-row${open ? " is-open" : ""}">
       <td data-label="Student"><strong>${escapeHtml(a.studentName || "Student")}</strong><br><span class="meta">${escapeHtml(a.studentRollNo || "-")}</span>${Number(a.attemptNo || 1) > 1 ? ` <span class="status-badge tone-blue">Attempt ${Number(a.attemptNo)}</span>` : ""}</td>
@@ -1590,7 +1592,7 @@ function attemptRowHtml(quiz, a) {
       <td data-label="Answers" class="nowrap"><span class="rv-count ok" title="Correct">${t.correct}</span><span class="rv-count bad" title="Wrong">${t.wrong}</span><span class="rv-count" title="Not answered">${t.skipped}</span></td>
       <td data-label="Submitted">${timestampToText(a.submittedAt)}</td>
       <td data-label="Time taken">${time || "<span class='meta'>Not recorded</span>"}</td>
-      <td data-label="Warnings">${a.antiCheatEnabled === false ? "<span class='meta'>Off</span>" : (warnings ? `<span class="status-badge tone-amber">${warnings}</span>` : "0")}</td>
+      <td data-label="Warnings">${warnings ? `<span class="status-badge tone-${a.submitReason === "anti_cheat" || overLimitNote(a) ? "red" : "amber"}"${overLimitNote(a) ? ` title="${escapeHtml(overLimitNote(a))}"` : ""}>${warnings}${Number(a.antiCheatLimit) ? ` of ${Number(a.antiCheatLimit)}` : ""}</span>` : (a.antiCheatEnabled === false ? "<span class='meta'>Off</span>" : "0")}</td>
       <td data-label="Status"><span class="status-badge tone-${st.tone}">${escapeHtml(st.label)}</span></td>
       <td class="rv-actions"><button data-view-attempt="${a.id}" type="button" class="ws-btn ws-btn-primary" aria-expanded="${open}"><i class="bi bi-${open ? "chevron-up" : "eye"}" aria-hidden="true"></i> ${open ? "Hide answers" : "View answers"}</button>${unlock}</td>
     </tr>
