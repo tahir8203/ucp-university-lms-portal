@@ -24,7 +24,7 @@ import {
 import { uploadFileToFirestore, fileHref, loadFilePayload } from "./fileStore.js";
 import { watchLive } from "./live.js";
 import { attemptTotals, attemptStatus, attemptReviewHtml, attemptSummaryHtml, questionStats, formatDuration, submitReasonLabel, plainText } from "./quiz-review.js";
-import { notify } from "./ui.js";
+import { notify, confirmDialog } from "./ui.js";
 
 const state = {
   me: null,
@@ -1905,13 +1905,28 @@ function wireQuizFormAutosave() {
   qs("#quizAntiCheat").addEventListener("change", scheduleDraftAutosave);
 }
 
-function askAntiCheatChoice(currentlyEnabled) {
-  return confirm(
-    "Enable anti-cheat for this quiz?\n\n" +
-    "OK = Anti-cheat ON (tab switch / copy-paste protection)\n" +
-    "Cancel = Anti-cheat OFF\n\n" +
-    `(Current setting: ${currentlyEnabled ? "ON" : "OFF"})`
-  );
+// Asks before publishing, inside the page. The browser's own confirm() box is cancelled
+// without being shown in some embedded browsers, which made Publish do nothing there.
+// Resolves to { antiCheatEnabled } or to null when the teacher cancels.
+async function askPublishQuiz(draft) {
+  let antiCheatEnabled = draft?.antiCheatEnabled !== false;
+  const onChange = (e) => { if (e.target?.id === "publishAntiCheat") antiCheatEnabled = e.target.checked; };
+  document.addEventListener("change", onChange, true);
+  try {
+    const klass = state.classes.find((c) => c.id === draft?.classId);
+    const count = (draft?.questions || []).length;
+    const what = [draft?.title || `Quiz ${draft?.quizNumber || ""}`.trim(), klass?.name, `${count} question${count === 1 ? "" : "s"}`].filter(Boolean);
+    const ok = await confirmDialog({
+      title: "Publish this quiz?",
+      body: `<p><strong>${escapeHtml(what[0])}</strong>${what.slice(1).map((t) => ` · ${escapeHtml(t)}`).join("")}</p>
+        <p>Once published, students will be able to attempt it. You can still edit it after publishing.</p>
+        <label class="quiz-checkbox-row"><input id="publishAntiCheat" type="checkbox" ${antiCheatEnabled ? "checked" : ""} /> Anti-cheat on (tab switch / copy-paste protection)</label>`,
+      okText: "Publish",
+    });
+    return ok ? { antiCheatEnabled } : null;
+  } finally {
+    document.removeEventListener("change", onChange, true);
+  }
 }
 
 async function publishDraft(draftId, { antiCheatEnabled } = {}) {
@@ -2595,10 +2610,12 @@ function wireStaticEvents() {
   });
 
   qs("#publishCurrentDraftBtn").addEventListener("click", async () => {
+    const btn = qs("#publishCurrentDraftBtn");
+    const label = btn.innerHTML;
     try {
       const draftId = qs("#quizDraftId").value;
       let targetDraftId = draftId;
-      
+
       if (!draftId) {
         const classId = qs("#quizClassId").value;
         const quizNumber = Number(qs("#quizNumber").value);
@@ -2606,33 +2623,23 @@ function wireStaticEvents() {
         if (!draft) throw new Error("No draft found to publish. Save the quiz as a draft first.");
         targetDraftId = draft.id;
       }
-      
-      const confirmed = confirm(
-        "Are you sure you want to publish this quiz?\n\n" +
-        "Once published, students will be able to attempt it.\n" +
-        "You can still edit it after publishing."
-      );
 
-      if (!confirmed) return;
-
-      const draft = state.quizDrafts.find((d) => d.id === targetDraftId);
-      const antiCheatEnabled = askAntiCheatChoice(draft?.antiCheatEnabled !== false);
-
-      const btn = qs("#publishCurrentDraftBtn");
       btn.disabled = true;
+      const choice = await askPublishQuiz(state.quizDrafts.find((d) => d.id === targetDraftId));
+      if (!choice) return;
+
       btn.textContent = "Publishing...";
 
-      await publishDraft(targetDraftId, { antiCheatEnabled });
+      await publishDraft(targetDraftId, choice);
       await refreshData();
-      
+
       notify("✓ Quiz published successfully!");
     } catch (err) {
       console.error("Error publishing draft:", err);
       notify(err.message || "Failed to publish draft. Check console for details.");
     } finally {
-      const btn = qs("#publishCurrentDraftBtn");
       btn.disabled = false;
-      btn.textContent = "Publish Draft";
+      btn.innerHTML = label;
     }
   });
 
@@ -2882,19 +2889,13 @@ function wireDynamicEvents() {
 
   fresh("[data-publish-draft]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const confirmed = confirm(
-        "Are you sure you want to publish this quiz?\n\n" +
-        "Once published, students will be able to attempt it."
-      );
-      if (!confirmed) return;
-
-      const draft = state.quizDrafts.find((d) => d.id === btn.dataset.publishDraft);
-      const antiCheatEnabled = askAntiCheatChoice(draft?.antiCheatEnabled !== false);
-
+      const label = btn.innerHTML;
       try {
         btn.disabled = true;
+        const choice = await askPublishQuiz(state.quizDrafts.find((d) => d.id === btn.dataset.publishDraft));
+        if (!choice) return;
         btn.textContent = "Publishing...";
-        await publishDraft(btn.dataset.publishDraft, { antiCheatEnabled });
+        await publishDraft(btn.dataset.publishDraft, choice);
         await refreshData();
         notify("✓ Quiz published successfully!");
       } catch (err) {
@@ -2902,7 +2903,7 @@ function wireDynamicEvents() {
         notify(err.message || "Failed to publish quiz.");
       } finally {
         btn.disabled = false;
-        btn.textContent = "Publish Draft";
+        btn.innerHTML = label;
       }
     });
   });
@@ -2952,7 +2953,9 @@ function wireDynamicEvents() {
         updatedAt: serverTimestamp(),
       };
       if (nextStatus === "published") {
-        update.antiCheatEnabled = askAntiCheatChoice(row.antiCheatEnabled !== false);
+        const choice = await askPublishQuiz(row);
+        if (!choice) return;
+        update.antiCheatEnabled = choice.antiCheatEnabled;
       }
       await updateDoc(doc(db, "quizzes", row.id), update);
       await refreshData();
