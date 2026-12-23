@@ -565,3 +565,44 @@ html.in-app .app-auth .app-footer { display: none; }
 
 /* Assignment submissions: the table scrolls sideways only; up and down it moves with the page. */
 .table-wrap.ws-table { max-height: none; }
+
+/* Quiz builder: a clear "Save as draft" button, beside the questions and next to Publish at the end. */
+.quiz-save-draft, button.quiz-save-draft {
+  display: inline-flex !important; align-items: center; justify-content: center; gap: 8px;
+  min-height: 46px !important; padding: 0 18px !important; border-radius: 14px !important;
+  background: #fff !important; color: var(--primary-strong) !important;
+  border: 2px solid var(--primary) !important; font-weight: 700 !important; box-shadow: none !important;
+}
+.quiz-save-draft:hover:not(:disabled) { background: #eef0ff !important; }
+.quiz-save-draft:disabled { opacity: 0.75; cursor: progress; }
+.quiz-save-draft.is-saved { background: #e8f7ee !important; border-color: #1f9d57 !important; color: #14713d !important; }
+.quiz-save-draft i { font-size: 1.05rem; }
+.quiz-save-draft .bi-arrow-repeat { animation: quiz-save-spin 0.9s linear infinite; }
+@keyframes quiz-save-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .quiz-save-draft .bi-arrow-repeat { animation: none; } }
+
+.quiz-finish { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+.quiz-finish .quiz-panel-title { margin-bottom: 4px; }
+.quiz-finish-hint { margin: 0 0 12px; }
+.quiz-draft-status-end:empty { display: none; }
+.quiz-draft-status-end { margin: 0 0 12px; }
+.quiz-finish-main { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.quiz-finish-main button { width: 100% !important; min-height: 50px !important; border-radius: 14px !important; font-weight: 700 !important; display: inline-flex !important; align-items: center; justify-content: center; gap: 8px; }
+.quiz-finish-more { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; }
+.quiz-finish-more button { width: 100%; min-height: 42px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-weight: 600; font-size: 0.88rem; padding-inline: 8px; }
+@media (max-width: 420px) {
+  .quiz-finish-main { grid-template-columns: 1fr; }
+  .quiz-finish-more { grid-template-columns: 1fr; }
+}
+
+/* Laptops and desktops: the left menu can be hidden and shown (button at the left of the top bar,
+   or the arrow at the top of the menu). Hidden, the page gets the full width of the screen. */
+@media (min-width: 992px) {
+  .has-shell .topbar .sidebar-toggle { display: inline-flex; flex: none; }
+  .sidebar-brand .sidebar-close { display: inline-grid; place-items: center; border-radius: 10px !important; }
+  .sidebar-brand .sidebar-close:hover { background: rgba(255, 255, 255, 0.1) !important; color: #fff !important; }
+  body.sidebar-collapsed .app-shell { grid-template-columns: minmax(0, 1fr); }
+  body.sidebar-collapsed .sidebar { display: none; }
+  body.sidebar-collapsed.has-shell .container,
+  body.sidebar-collapsed.has-shell .dashboard-tabs-shell { max-width: 1560px; }
+}

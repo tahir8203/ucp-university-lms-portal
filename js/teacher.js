@@ -137,7 +137,8 @@ function buildQuizPayload() {
 }
 
 function setDraftStatus(text) {
-  qs("#draftStatus").textContent = text;
+  // Shown under the quiz setup and again next to the Save / Publish buttons.
+  qsa(".quiz-draft-status").forEach((el) => { el.textContent = text; });
 }
 
 function draftPayloadHash(payload) {
@@ -707,14 +708,19 @@ function fillClassSelects() {
   const html = ['<option value="">Select class</option>']
     .concat(state.classes.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}${c.subject ? ` - ${escapeHtml(c.subject)}` : ""} (${escapeHtml(c.semester)})</option>`))
     .join("");
-  ["#enrollClassId", "#manualEnrollClassId", "#lectureClassId", "#helpingClassId", "#quizClassId", "#assignmentClassId", "#announcementClassId", "#quizPreviewClass"].forEach((s) => {
-    const el = qs(s);
-    if (el) el.innerHTML = html;
-  });
+  // The lists are rebuilt on every refresh (also the automatic ones after a save or a change on
+  // another device), so keep the class that is selected: a form being filled must not lose it.
+  const refill = (el, options) => {
+    if (!el) return;
+    const keep = el.value;
+    el.innerHTML = options;
+    if (keep && Array.from(el.options).some((o) => o.value === keep)) el.value = keep;
+  };
+  ["#enrollClassId", "#manualEnrollClassId", "#lectureClassId", "#helpingClassId", "#quizClassId", "#assignmentClassId", "#announcementClassId", "#quizPreviewClass"].forEach((s) => refill(qs(s), html));
   const semesters = Array.from(new Set(state.classes.map((c) => c.semester))).filter(Boolean);
-  qs("#quizPreviewSemester").innerHTML = ['<option value="">Select semester</option>']
+  refill(qs("#quizPreviewSemester"), ['<option value="">Select semester</option>']
     .concat(semesters.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`))
-    .join("");
+    .join(""));
   renderQuizClassFilterControls();
   renderAssignmentClassFilterControls();
   renderEvaluationClassFilterControls();
@@ -2561,35 +2567,69 @@ function wireStaticEvents() {
 
   wireQuizFormAutosave();
 
-  qs("#saveDraftBtn").addEventListener("click", async () => {
-    try {
-      const btn = qs("#saveDraftBtn");
-      btn.disabled = true;
-      const originalText = btn.textContent;
-      btn.textContent = "Saving...";
-      
-      validateQuestions(state.quizQuestions.map(normalizeQuestion), { strict: false });
-      const ok = await autosaveDraft();
-      if (ok) {
-        const msg = `✓ Draft saved successfully at ${new Date().toLocaleTimeString()}`;
-        setDraftStatus(msg);
-        btn.classList.add("btn-success");
-        setTimeout(() => {
-          btn.classList.remove("btn-success");
-          btn.textContent = originalText;
-          btn.disabled = false;
-        }, 2000);
-      } else {
-        btn.textContent = originalText;
-        btn.disabled = false;
-        notify("Draft was not saved. Select class/quiz and add questions first.");
-      }
-    } catch (err) {
-      qs("#saveDraftBtn").disabled = false;
-      qs("#saveDraftBtn").textContent = "Save Draft";
-      notify(err.message || "Draft save failed.");
-    }
+  // "Save as draft": the same action from the button beside the questions and the one at the end.
+  const saveDraftButtons = qsa("[data-save-draft]");
+  const paintSaveDraft = (mode) => saveDraftButtons.forEach((b) => {
+    b.disabled = mode === "saving";
+    b.classList.toggle("is-saved", mode === "saved");
+    b.querySelector("i").className = mode === "saved" ? "bi bi-check-circle-fill" : mode === "saving" ? "bi bi-arrow-repeat" : "bi bi-floppy";
+    b.querySelector("span").textContent = mode === "saved" ? "Saved as draft" : mode === "saving" ? "Saving..." : "Save as draft";
   });
+  let saveDraftPaintTimer = null;
+  // Writes what is in the builder to the draft now, also when nothing changed since the last
+  // automatic save. Without internet the write waits in the page until the connection is back, so
+  // stop waiting after 10 seconds: "waiting" means it is not on the server yet.
+  function writeDraftNow() {
+    clearTimeout(state.draftTimer);
+    state.draftDirty = true;
+    const write = autosaveDraft();
+    const first = Promise.race([write.then(() => "saved"), new Promise((resolve) => setTimeout(() => resolve("waiting"), 10000))]);
+    return { write, first };
+  }
+  // What the builder still needs before it can be saved or published; shows it and says so.
+  function builderGap(payload, then) {
+    const missing = !payload.classId ? [`Choose a class first, then ${then}.`, "#quizClassId"]
+      : !payload.quizNumber ? [`Choose the quiz number first, then ${then}.`, "#quizNumber"]
+      : !payload.questions.length ? [`Add at least one question first, then ${then}.`, "#addQuestionBtn"] : null;
+    if (!missing) return false;
+    notify(missing[0], "info");
+    qs(missing[1])?.scrollIntoView({ block: "center", behavior: "smooth" });
+    qs(missing[1])?.focus({ preventScroll: true });
+    return true;
+  }
+  async function saveDraftNow() {
+    if (builderGap(buildQuizPayload(), "save the draft")) return false;
+    clearTimeout(saveDraftPaintTimer);
+    paintSaveDraft("saving");
+    const done = async () => {
+      await refreshData();
+      setDraftStatus(`Saved as draft at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Students cannot see it until you publish.`);
+      notify("Draft saved. Students cannot see it until you publish.", "ok");
+      paintSaveDraft("saved");
+      clearTimeout(saveDraftPaintTimer);
+      saveDraftPaintTimer = setTimeout(() => paintSaveDraft("idle"), 2500);
+    };
+    try {
+      const { write, first } = writeDraftNow();
+      if ((await first) === "waiting") {
+        paintSaveDraft("idle");
+        setDraftStatus("No internet connection. The draft will be saved when the connection is back. Keep this page open.");
+        notify("No internet connection. The draft will be saved when the connection is back. Keep this page open.", "info");
+        write.then(done).catch(() => setDraftStatus("The draft was not saved."));
+        return false;
+      }
+      await done();
+      return true;
+    } catch (err) {
+      paintSaveDraft("idle");
+      setDraftStatus("The draft was not saved.");
+      notify(/network|offline|unavailable|Failed to fetch/i.test(`${err?.code || ""} ${err?.message || ""}`)
+        ? "The draft was not saved. Check your internet connection and try again."
+        : `The draft was not saved. ${err?.message || ""}`.trim(), "bad");
+      return false;
+    }
+  }
+  saveDraftButtons.forEach((b) => b.addEventListener("click", () => { saveDraftNow(); }));
 
   qs("#loadDraftBtn").addEventListener("click", () => {
     const classId = qs("#quizClassId").value;
@@ -2615,6 +2655,20 @@ function wireStaticEvents() {
     const btn = qs("#publishCurrentDraftBtn");
     const label = btn.innerHTML;
     try {
+      // Publish what is on the screen now: changes that are not in the draft yet are saved first.
+      const onScreen = buildQuizPayload();
+      if (onScreen.classId && onScreen.quizNumber && onScreen.questions.length && (state.draftDirty || qs("#quizDraftId").value)) {
+        btn.disabled = true;
+        btn.textContent = "Saving...";
+        const { write, first } = writeDraftNow();
+        if ((await first) === "waiting") {
+          write.catch(() => {});
+          notify("No internet connection. The quiz was not published. Your changes will be saved as a draft when the connection is back.", "bad");
+          return;
+        }
+        await refreshData();
+        btn.innerHTML = label;
+      }
       const draftId = qs("#quizDraftId").value;
       let targetDraftId = draftId;
 
@@ -2622,7 +2676,10 @@ function wireStaticEvents() {
         const classId = qs("#quizClassId").value;
         const quizNumber = Number(qs("#quizNumber").value);
         const draft = state.quizDrafts.find((d) => d.classId === classId && Number(d.quizNumber) === quizNumber);
-        if (!draft) throw new Error("No draft found to publish. Save the quiz as a draft first.");
+        if (!draft) {
+          if (builderGap(onScreen, "publish the quiz")) return;
+          throw new Error("No draft found to publish. Save the quiz as a draft first.");
+        }
         targetDraftId = draft.id;
       }
 

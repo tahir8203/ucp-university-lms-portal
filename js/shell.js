@@ -17,8 +17,46 @@
     body.classList.remove("sidebar-open");
   }
 
-  document.querySelectorAll("[data-sidebar-open]").forEach((el) => el.addEventListener("click", openSidebar));
-  document.querySelectorAll("[data-sidebar-close]").forEach((el) => el.addEventListener("click", closeSidebar));
+  // Laptops and desktops: the menu sits beside the page. It can be hidden to give the page the
+  // full width and shown again; the choice is remembered on this device. On phones the same
+  // buttons open and close the menu as a drawer.
+  const desktop = window.matchMedia("(min-width: 992px)");
+  const MENU_KEY = "lmsMenuHidden";
+  const toggles = document.querySelectorAll("[data-sidebar-open]");
+  const closers = sidebar.querySelectorAll(".sidebar-close");
+  function paintMenuButtons() {
+    const hidden = body.classList.contains("sidebar-collapsed");
+    toggles.forEach((el) => {
+      const label = desktop.matches ? (hidden ? "Show menu" : "Hide menu") : "Open menu";
+      el.setAttribute("aria-label", label);
+      el.title = label;
+      if (desktop.matches) el.setAttribute("aria-expanded", String(!hidden)); else el.removeAttribute("aria-expanded");
+    });
+    closers.forEach((el) => {
+      const label = desktop.matches ? "Hide menu" : "Close menu";
+      el.setAttribute("aria-label", label);
+      el.title = label;
+      const icon = el.querySelector("i");
+      if (icon) icon.className = desktop.matches ? "bi bi-chevron-double-left" : "bi bi-x-lg";
+    });
+  }
+  function setMenuHidden(hidden) {
+    body.classList.toggle("sidebar-collapsed", hidden);
+    try { localStorage.setItem(MENU_KEY, hidden ? "1" : "0"); } catch { /* ignore */ }
+    paintMenuButtons();
+    window.dispatchEvent(new Event("resize"));
+    if (hidden) toggles[0]?.focus({ preventScroll: true });
+  }
+  try { if (localStorage.getItem(MENU_KEY) === "1") body.classList.add("sidebar-collapsed"); } catch { /* ignore */ }
+  paintMenuButtons();
+  desktop.addEventListener("change", () => { closeSidebar(); paintMenuButtons(); });
+
+  toggles.forEach((el) => el.addEventListener("click", () => {
+    if (desktop.matches) setMenuHidden(!body.classList.contains("sidebar-collapsed")); else openSidebar();
+  }));
+  document.querySelectorAll("[data-sidebar-close]").forEach((el) => el.addEventListener("click", () => {
+    if (desktop.matches) setMenuHidden(true); else closeSidebar();
+  }));
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && body.classList.contains("sidebar-open")) closeSidebar();
   });
