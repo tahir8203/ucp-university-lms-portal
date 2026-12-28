@@ -661,3 +661,6 @@ html.in-app .app-auth .app-footer { display: none; }
   .q-timer-more { display: none; }
   .rv-line-actions .ws-btn { padding: 4px 10px; }
 }
+
+/* The selected quiz tab is dark: white text and icon (theme.css gives every button dark text). */
+.quiz-subtabs .nav-link.active, .quiz-subtabs .nav-link.active i { color: #fff !important; }
