@@ -1,8 +1,8 @@
 {
   "android": {
-    "versionName": "1.1.1",
-    "versionCode": 4,
-    "url": "https://github.com/tahir8203/ucp-university-lms-portal/releases/download/app-v1.1.1/UniversityLMS.apk",
-    "notes": "New app icon and an update option inside the app."
+    "versionName": "1.1.2",
+    "versionCode": 5,
+    "url": "https://github.com/tahir8203/ucp-university-lms-portal/releases/download/app-v1.1.2/UniversityLMS.apk",
+    "notes": "Quiz update: one timer for the whole class, one minute for each MCQ, and answers must be typed."
   }
 }
