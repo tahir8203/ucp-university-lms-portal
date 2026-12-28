@@ -5,6 +5,9 @@
 import { qs, fmtDate, escapeHtml, formatFileSize } from "./utils.js";
 import { db, collection, query, where, onSnapshot } from "./firebase.js";
 import { fileHref } from "./fileStore.js";
+import { quizPhase, syncServerClock } from "./quiz-time.js";
+
+syncServerClock();
 
 const SECTIONS = [
   { id: "overview", label: "Overview", icon: "bi-grid" },
@@ -241,9 +244,9 @@ function quizzesHtml() {
   const attempts = list("quizAttempts");
   const items = all.map((q) => {
     const live = q.kind === "published" && q.status === "published";
-    const badge = q.kind === "draft" ? (pubNums.has(Number(q.quizNumber)) ? "Draft changes" : "Draft") : (live ? (q.acceptingAttempts ? "Live" : "Published") : (q.status || "Stopped"));
+    const badge = q.kind === "draft" ? (pubNums.has(Number(q.quizNumber)) ? "Draft changes" : "Draft") : (live ? ({ live: "Live", over: "Time over" }[quizPhase(q)] || "Published") : (q.status || "Stopped"));
     const n = attempts.filter((a) => a.quizId === q.id).length;
-    return { id: q.id, name: `Quiz ${q.quizNumber ?? "?"}`, meta: q.kind === "published" ? `${n} attempt(s)` : (q.scheduledDate ? `Planned ${q.scheduledDate}` : "Not published"), badge, tone: live ? "green" : "slate" };
+    return { id: q.id, name: `Quiz ${q.quizNumber ?? "?"}`, meta: q.kind === "published" ? `${n} attempt(s)` : (q.scheduledDate ? `Planned ${q.scheduledDate}` : "Not published"), badge, tone: live && quizPhase(q) !== "over" ? "green" : "slate" };
   });
   const q = all.find((x) => x.id === view.quizId);
   const questions = q.questions || [];

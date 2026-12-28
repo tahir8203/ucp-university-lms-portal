@@ -114,6 +114,15 @@ function buildQuestion(raw, i) {
   };
 }
 
+// One timer for the whole class: from the moment of publishing (or opening again) for durationMin minutes.
+function quizClock(q, now = new Date()) {
+  const start = new Date(q.startedAt || q.publishedAt || NaN);
+  if (q.status !== "published" || !q.acceptingAttempts || Number.isNaN(start.getTime())) return {};
+  const end = new Date(start.getTime() + Math.max(1, Number(q.durationMin) || 1) * 60000);
+  const over = now >= end;
+  return { timerEndsAt: end.toISOString(), timeIsOver: over, ...(over ? {} : { minutesLeft: Math.ceil((end - now) / 60000) }) };
+}
+
 function quizSummary(q, kind) {
   const questions = q.questions || [];
   return {
@@ -124,6 +133,7 @@ function quizSummary(q, kind) {
     title: q.title,
     status: kind === "draft" ? "draft" : q.status,
     acceptingAttempts: kind === "draft" ? false : !!q.acceptingAttempts,
+    ...(kind === "draft" ? {} : quizClock(q)),
     durationMin: q.durationMin,
     scheduledDate: q.scheduledDate || "",
     questions: questions.length,
@@ -303,13 +313,16 @@ const TOOLS = [
       await fsDelete(ctx.token, `quizDrafts/${encodeURIComponent(draftId)}`).catch(() => {});
       return {
         saved: "published", quizId, class: classLabel(c), quizNumber, title: payload.title, durationMin,
-        questions: questions.length, totalMarks: total, replaced: existing.length > 0, openForAttempts: true,
+        questions: questions.length, totalMarks: total, replaced: existing.length > 0, openForAttempts: true, ...quizClock(live),
+        note: "The timer is running for the whole class now. The quiz closes for every student at timerEndsAt.",
       };
     },
   },
   {
     name: "set_quiz_status",
-    description: "Change a quiz's state: publish (also publishes a draft), unpublish, open or close attempts, archive, restore.",
+    description: "Change a quiz's state: publish (also publishes a draft), unpublish, open or close attempts, archive, restore. "
+      + "Publish and open start one timer for the whole class at once: the quiz closes for every student after its duration, whether or not they opened it. "
+      + "Use open again to give a finished quiz a new full time; students who used their attempt cannot take it again.",
     inputSchema: S({
       quiz_id: str("Quiz or draft id from list_quizzes"),
       action: { type: "string", enum: ["publish", "unpublish", "open", "close", "archive", "restore"] },
@@ -343,7 +356,7 @@ const TOOLS = [
           quizId = await fsCreate(ctx.token, "quizzes", { ...live, createdAt: now });
         }
         await fsDelete(ctx.token, `quizDrafts/${encodeURIComponent(id)}`);
-        return { published: true, quizId, replacedExisting: existing.length > 0 };
+        return { published: true, quizId, replacedExisting: existing.length > 0, ...quizClock(live) };
       }
       if (ctx.role !== "admin" && quiz.teacherId !== ctx.uid) throw bad(`Quiz ${id} not found.`);
       let update;
@@ -358,7 +371,7 @@ const TOOLS = [
       else throw bad("Unknown action.");
       await fsUpdate(ctx.token, `quizzes/${encodeURIComponent(id)}`, { ...update, updatedAt: now });
       const after = { ...quiz, ...update };
-      return { quizId: id, title: quiz.title, status: after.status, acceptingAttempts: !!after.acceptingAttempts };
+      return { quizId: id, title: quiz.title, status: after.status, acceptingAttempts: !!after.acceptingAttempts, ...quizClock(after) };
     },
   },
   {
@@ -374,7 +387,8 @@ const TOOLS = [
   },
   {
     name: "update_quiz_settings",
-    description: "Change a saved quiz's title, time limit, planned date or anti-cheat settings (questions are not changed).",
+    description: "Change a saved quiz's title, time limit, planned date or anti-cheat settings (questions are not changed). "
+      + "While the quiz is running, a longer time limit gives every student more time, also those inside it.",
     inputSchema: S({
       quiz_id: str("Quiz id"),
       title: str("New title"),

@@ -25,6 +25,7 @@ import { uploadFileToFirestore, fileHref, loadFilePayload } from "./fileStore.js
 import { watchLive } from "./live.js";
 import { attemptTotals, attemptStatus, attemptReviewHtml, attemptSummaryHtml, questionStats, formatDuration, submitReasonLabel, plainText, overLimitNote } from "./quiz-review.js";
 import { notify, confirmDialog } from "./ui.js";
+import { MCQ_SECONDS, serverNow, syncServerClock, quizEndMs, quizPhase, questionSeconds, formatLeft, formatEnd } from "./quiz-time.js";
 
 const state = {
   me: null,
@@ -61,6 +62,7 @@ const state = {
   submissions: [],
   evaluations: [],
   attemptOpen: new Set(),
+  markDrafts: new Map(), // marks typed but not saved yet, kept when the list is redrawn
   attemptSearch: "",
 };
 
@@ -996,7 +998,8 @@ function renderQuestionBuilder() {
         <input id="currentQuestionMarks" type="number" min="1" step="1" value="${q.type === "mcq" ? 1 : Number(q.maxMarks || 5)}" ${q.type === "mcq" ? "disabled" : ""} />
       </label>
       <p class="meta">${q.type === "mcq" ? "MCQ marks are fixed to 1." : "Set marks for this short question."}</p>
-      <label>Question Timer (seconds, optional)<input id="currentQuestionTimer" type="number" min="0" value="${Number(q.questionTimeSec || 0)}" /></label>
+      <label>${q.type === "mcq" ? "Time for this MCQ (seconds)" : "Time for this question (seconds, optional)"}<input id="currentQuestionTimer" type="number" min="${q.type === "mcq" ? 5 : 0}" value="${questionSeconds(q)}" /></label>
+      <p class="meta">${q.type === "mcq" ? `Every MCQ has ${MCQ_SECONDS} seconds unless you change it here. When the time ends, the question closes and the quiz moves on.` : "0 means no separate time: the student can write until the quiz ends."}</p>
     </div>
   </div>`;
   const listEl = qs(".question-list");
@@ -1090,6 +1093,7 @@ function wireAllQuestionsEditor() {
       const q = state.quizQuestions[i];
       if (!q) return;
       q.type = q.type === "mcq" ? "theory" : "mcq";
+      q.questionTimeSec = 0; // the time of an MCQ does not fit a short question, and the other way round
       if (q.type === "mcq") q.maxMarks = 1;
       if (q.type === "theory" && (!Number.isFinite(Number(q.maxMarks)) || Number(q.maxMarks) < 1)) q.maxMarks = 5;
       renderQuestionBuilder();
@@ -1270,6 +1274,7 @@ function wireQuestionBuilderInputs() {
   if (!current) return;
   qs("#currentQuestionType")?.addEventListener("change", (e) => {
     current.type = e.target.value === "theory" ? "theory" : "mcq";
+    current.questionTimeSec = 0;
     if (current.type === "mcq") current.maxMarks = 1;
     if (current.type === "theory" && (!Number.isFinite(Number(current.maxMarks)) || Number(current.maxMarks) < 1)) current.maxMarks = 5;
     renderQuestionBuilder();
@@ -1363,11 +1368,37 @@ function parsePastedQuestions(rawText) {
 }
 
 function quizStatusBadge(quiz, draft) {
-  if (quiz?.status === "published") return { badge: quiz.acceptingAttempts ? "Live" : "Published", tone: quiz.acceptingAttempts ? "green" : "blue" };
+  if (quiz?.status === "published") {
+    const phase = quizPhase(quiz);
+    return phase === "live" ? { badge: "Live", tone: "green" } : phase === "over" ? { badge: "Time over", tone: "amber" } : { badge: "Published", tone: "blue" };
+  }
   if (quiz?.status === "archived") return { badge: "Archived", tone: "slate" };
   if (quiz) return { badge: "Saved", tone: "slate" };
   if (draft) return { badge: "Draft", tone: "amber" };
   return { badge: "", tone: "slate" };
+}
+
+// One line about the shared timer of a published quiz. The time left counts down on the page.
+function quizClockHtml(quiz) {
+  const phase = quizPhase(quiz);
+  const end = quizEndMs(quiz);
+  if (!end || phase === "closed") return "";
+  return phase === "live"
+    ? `<p class="quiz-clock"><i class="bi bi-stopwatch" aria-hidden="true"></i><span>Timer running for the whole class: <strong data-quiz-ends="${end}">${formatLeft((end - serverNow()) / 1000)}</strong> left. The quiz closes for every student at ${escapeHtml(formatEnd(end))}.</span></p>`
+    : `<p class="quiz-clock is-over"><i class="bi bi-alarm" aria-hidden="true"></i><span>Time is over. The quiz closed for every student at ${escapeHtml(formatEnd(end))}. "Start again" gives ${Number(quiz.durationMin || 1)} new minutes to everyone who has not used their attempt.</span></p>`;
+}
+
+// Counts down on the page and redraws the quiz page once when the time of a quiz ends.
+function tickQuizClocks() {
+  let ended = false;
+  qsa("[data-quiz-ends]").forEach((el) => {
+    const left = (Number(el.dataset.quizEnds) - serverNow()) / 1000;
+    if (left <= 0) ended = true;
+    el.textContent = formatLeft(left);
+  });
+  if (!ended) return;
+  renderQuizLibrary();
+  wireDynamicEvents();
 }
 
 function quizMarks(questions = []) {
@@ -1430,7 +1461,7 @@ function renderQuizLibrary() {
   const quizActions = quiz ? `
       <button data-edit-quiz="${quiz.id}" type="button" class="ws-btn"><i class="bi bi-pencil" aria-hidden="true"></i> Edit</button>
       <button data-toggle-publish="${quiz.id}" type="button" class="ws-btn ${quiz.status === "published" ? "" : "ws-btn-primary"}">${quiz.status === "published" ? "Move to draft" : "Publish"}</button>
-      <button data-toggle-start="${quiz.id}" type="button" class="ws-btn">${quiz.acceptingAttempts ? "Stop attempts" : "Start attempts"}</button>
+      <button data-toggle-start="${quiz.id}" type="button" class="ws-btn">${quizPhase(quiz) === "live" ? "Stop attempts" : quizPhase(quiz) === "over" ? "Start again" : "Start attempts"}</button>
       <button data-toggle-anticheat="${quiz.id}" type="button" class="ws-btn ${antiCheatOn ? "anticheat-on" : "anticheat-off"}"><i class="bi bi-shield-check" aria-hidden="true"></i> Anti-cheat ${antiCheatOn ? "on" : "off"}</button>
       <button data-toggle-archive="${quiz.id}" type="button" class="ws-btn">${quiz.status === "archived" ? "Unarchive" : "Archive"}</button>
       <button data-del-quiz="${quiz.id}" type="button" class="ws-btn ws-btn-danger"><i class="bi bi-trash" aria-hidden="true"></i> Delete</button>` : "";
@@ -1449,6 +1480,7 @@ function renderQuizLibrary() {
       </div>
       <div class="ws-actions">${draftActions}${quizActions}</div>
     </header>
+    ${quiz ? quizClockHtml(quiz) : ""}
     ${statTilesHtml([
       { label: "Questions", value: questions.length },
       { label: "MCQ (auto-marked)", value: mcq, tone: "blue" },
@@ -1573,10 +1605,12 @@ async function renderQuizAnalytics(reload = false) {
 function attemptDetailHtml(quiz, a) {
   const theoryQuestions = (quiz.questions || []).filter((q) => q.type === "theory");
   const hasModelAnswers = theoryQuestions.some((q) => String(q.theoryAnswer || "").trim());
+  const othersToMark = state.quizAttemptsReview.some((x) => x.quizId === quiz.id && x.theoryPending && x.id !== a.id);
   const marking = theoryQuestions.length
     ? `<div class="ws-form-actions">
         ${hasModelAnswers ? `<button data-ai-grade-attempt="${a.id}" type="button" class="ws-btn"><i class="bi bi-stars" aria-hidden="true"></i> Suggest marks</button>` : ""}
-        <button data-save-attempt-review="${a.id}" type="button" class="ws-btn ws-btn-primary"><i class="bi bi-save" aria-hidden="true"></i> Save theory marks</button>
+        <button data-save-attempt-review="${a.id}" type="button" class="ws-btn ${othersToMark ? "" : "ws-btn-primary"}"><i class="bi bi-save" aria-hidden="true"></i> Save marks</button>
+        ${othersToMark ? `<button data-save-attempt-review="${a.id}" data-open-next="1" type="button" class="ws-btn ws-btn-primary"><i class="bi bi-arrow-down-circle" aria-hidden="true"></i> Save and next student</button>` : ""}
       </div>
       ${hasModelAnswers ? "" : "<p class='meta small'>Add a model answer to the short questions to get suggested marks.</p>"}`
     : "";
@@ -1589,10 +1623,26 @@ function attemptRowHtml(quiz, a) {
   const warnings = Number(a.antiCheatViolationCount ?? a.focusLossCount ?? 0);
   const time = formatDuration(a.durationSec);
   const open = state.attemptOpen.has(a.id);
+  const toMark = quizHasTheoryQuestions(quiz);
+  const detail = `<tr class="rv-detail" data-attempt-detail="${a.id}" ${open ? "" : "hidden"}><td colspan="8">${open ? attemptDetailHtml(quiz, a) : ""}</td></tr>`;
   const unlock = canUnlockAttempt(a, quiz)
     ? `<button data-unlock-attempt="${a.id}" type="button" class="ws-btn" title="Allow re-attempt: let this student take the quiz again" aria-label="Allow re-attempt"><i class="bi bi-unlock" aria-hidden="true"></i><span class="btn-label"> Allow re-attempt</span></button>` : "";
+  // Marks are saved: the student takes one line, so the next one to mark is close by.
+  if (toMark && !a.theoryPending && !open) {
+    return `<tr class="rv-row is-marked" data-attempt-row="${a.id}"><td colspan="8"><div class="rv-line">
+        <i class="bi bi-check-circle-fill" aria-hidden="true"></i>
+        <span class="rv-line-who"><strong>${escapeHtml(a.studentName || "Student")}</strong> <span class="meta">${escapeHtml(a.studentRollNo || "-")}</span></span>
+        ${warnings ? `<span class="status-badge tone-amber" title="Anti-cheat warnings during the quiz">${warnings} warning${warnings === 1 ? "" : "s"}</span>` : ""}
+        ${st.tone === "red" ? `<i class="bi bi-lock-fill rv-line-lock" title="${escapeHtml(st.label)}" aria-hidden="true"></i>` : ""}
+        <strong class="rv-line-score">${t.final} / ${t.total}</strong>
+        <span class="status-badge tone-${st.tone === "green" || st.tone === "amber" ? "green" : st.tone}">${st.tone === "green" || st.tone === "amber" ? "Marked" : escapeHtml(st.label)}</span>
+        <span class="rv-line-actions"><button data-view-attempt="${a.id}" type="button" class="ws-btn" aria-expanded="false" aria-label="Open the answers and marks of ${escapeHtml(a.studentName || "this student")}"><i class="bi bi-pencil" aria-hidden="true"></i><span class="btn-label"> Open</span></button>${unlock}</span>
+      </div></td></tr>
+    ${detail}`;
+  }
   const tone = t.percent >= 70 ? "ok" : t.percent >= 40 ? "warn" : "bad";
-  return `<tr class="rv-row${open ? " is-open" : ""}">
+  const openLabel = toMark && a.theoryPending ? "Enter marks" : "View answers";
+  return `<tr class="rv-row${open ? " is-open" : ""}" data-attempt-row="${a.id}">
       <td data-label="Student"><strong>${escapeHtml(a.studentName || "Student")}</strong><br><span class="meta">${escapeHtml(a.studentRollNo || "-")}</span>${Number(a.attemptNo || 1) > 1 ? ` <span class="status-badge tone-blue">Attempt ${Number(a.attemptNo)}</span>` : ""}</td>
       <td data-label="Score"><strong>${t.final} / ${t.total}</strong> <span class="meta">${t.percent}%</span><div class="qb-bar tone-${tone}"><span style="width:${Math.min(100, t.percent)}%"></span></div></td>
       <td data-label="Answers" class="nowrap"><span class="rv-count ok" title="Correct">${t.correct}</span><span class="rv-count bad" title="Wrong">${t.wrong}</span><span class="rv-count" title="Not answered">${t.skipped}</span></td>
@@ -1600,9 +1650,9 @@ function attemptRowHtml(quiz, a) {
       <td data-label="Time taken">${time || "<span class='meta'>Not recorded</span>"}</td>
       <td data-label="Warnings">${warnings ? `<span class="status-badge tone-${a.submitReason === "anti_cheat" || overLimitNote(a) ? "red" : "amber"}"${overLimitNote(a) ? ` title="${escapeHtml(overLimitNote(a))}"` : ""}>${warnings}${Number(a.antiCheatLimit) ? ` of ${Number(a.antiCheatLimit)}` : ""}</span>` : (a.antiCheatEnabled === false ? "<span class='meta'>Off</span>" : "0")}</td>
       <td data-label="Status"><span class="status-badge tone-${st.tone}">${escapeHtml(st.label)}</span></td>
-      <td class="rv-actions"><button data-view-attempt="${a.id}" type="button" class="ws-btn ws-btn-primary" aria-expanded="${open}"><i class="bi bi-${open ? "chevron-up" : "eye"}" aria-hidden="true"></i> ${open ? "Hide answers" : "View answers"}</button>${unlock}</td>
+      <td class="rv-actions"><button data-view-attempt="${a.id}" type="button" class="ws-btn ws-btn-primary" aria-expanded="${open}"><i class="bi bi-${open ? "chevron-up" : toMark && a.theoryPending ? "pencil" : "eye"}" aria-hidden="true"></i> ${open ? "Hide answers" : openLabel}</button>${unlock}</td>
     </tr>
-    <tr class="rv-detail" data-attempt-detail="${a.id}" ${open ? "" : "hidden"}><td colspan="8">${open ? attemptDetailHtml(quiz, a) : ""}</td></tr>`;
+    ${detail}`;
 }
 
 async function renderQuizAttemptReviews(reload = true) {
@@ -1923,11 +1973,14 @@ async function askPublishQuiz(draft) {
   try {
     const klass = state.classes.find((c) => c.id === draft?.classId);
     const count = (draft?.questions || []).length;
+    const minutes = Math.max(1, Number(draft?.durationMin || 1));
+    const mcqMinutes = Math.ceil((draft?.questions || []).filter((q) => q.type !== "theory").reduce((sum, q) => sum + questionSeconds(q), 0) / 60);
     const what = [draft?.title || `Quiz ${draft?.quizNumber || ""}`.trim(), klass?.name, `${count} question${count === 1 ? "" : "s"}`].filter(Boolean);
     const ok = await confirmDialog({
       title: "Publish this quiz?",
       body: `<p><strong>${escapeHtml(what[0])}</strong>${what.slice(1).map((t) => ` · ${escapeHtml(t)}`).join("")}</p>
-        <p>Once published, students will be able to attempt it. You can still edit it after publishing.</p>
+        <p>The timer starts for <strong>every student at once</strong> when you press Publish. The quiz closes for the whole class after <strong>${minutes} minute${minutes === 1 ? "" : "s"}</strong>, also for students who opened it late or not at all.</p>
+        ${mcqMinutes > minutes ? `<p class="ws-note">The MCQs alone can take up to ${mcqMinutes} minutes, but the quiz lasts ${minutes}. Give it a longer time if every student should reach the last question.</p>` : ""}
         <label class="quiz-checkbox-row"><input id="publishAntiCheat" type="checkbox" ${antiCheatEnabled ? "checked" : ""} /> Anti-cheat on (tab switch / copy-paste protection)</label>`,
       okText: "Publish",
     });
@@ -3039,12 +3092,24 @@ function wireDynamicEvents() {
       const row = state.quizzes.find((x) => x.id === btn.dataset.toggleStart);
       if (!row) return;
       if (row.status !== "published") return notify("Publish quiz first.");
+      const start = quizPhase(row) !== "live"; // stopped, or its time is over: start the timer again
+      if (start) {
+        const minutes = Math.max(1, Number(row.durationMin || 1));
+        const ok = await confirmDialog({
+          title: "Start this quiz now?",
+          body: `<p><strong>${escapeHtml(row.title || "Quiz")}</strong></p>
+            <p>The timer starts for the whole class now and the quiz closes after <strong>${minutes} minute${minutes === 1 ? "" : "s"}</strong>. Students who have already used their attempt cannot take it again.</p>`,
+          okText: "Start the timer",
+        });
+        if (!ok) return;
+      }
       await updateDoc(doc(db, "quizzes", row.id), {
-        acceptingAttempts: !row.acceptingAttempts,
-        startedAt: !row.acceptingAttempts ? serverTimestamp() : row.startedAt || null,
+        acceptingAttempts: start,
+        startedAt: start ? serverTimestamp() : row.startedAt || null,
         updatedAt: serverTimestamp(),
       });
       await refreshData();
+      notify(start ? "The timer has started for every student." : "Stopped. No more students can start this quiz.", "ok");
     });
   });
 
@@ -3083,16 +3148,24 @@ function wireDynamicEvents() {
       const id = btn.dataset.viewAttempt;
       const attempt = state.quizAttemptsReview.find((a) => a.id === id);
       const quiz = state.quizzes.find((q) => q.id === attempt?.quizId);
-      const detail = qs(`[data-attempt-detail="${id}"]`);
-      if (!attempt || !quiz || !detail) return;
-      const open = !state.attemptOpen.has(id);
-      if (open) state.attemptOpen.add(id); else state.attemptOpen.delete(id);
-      detail.hidden = !open;
-      detail.firstElementChild.innerHTML = open ? attemptDetailHtml(quiz, attempt) : "";
-      btn.closest("tr")?.classList.toggle("is-open", open);
-      btn.setAttribute("aria-expanded", String(open));
-      btn.innerHTML = `<i class="bi bi-${open ? "chevron-up" : "eye"}" aria-hidden="true"></i> ${open ? "Hide answers" : "View answers"}`;
-      if (open) wireDynamicEvents();
+      const row = qs(`[data-attempt-row="${id}"]`);
+      if (!attempt || !quiz || !row) return;
+      if (state.attemptOpen.has(id)) state.attemptOpen.delete(id); else state.attemptOpen.add(id);
+      qs(`[data-attempt-detail="${id}"]`)?.remove();
+      row.outerHTML = attemptRowHtml(quiz, attempt);
+      wireDynamicEvents();
+      qs(`[data-attempt-row="${id}"] [data-view-attempt]`)?.focus({ preventScroll: true });
+    });
+  });
+
+  // Marks typed for a student stay in the boxes when the list is redrawn (another student submits, a search).
+  fresh("[data-review-attempt]").forEach((input) => {
+    const { reviewAttempt: id, qi } = input.dataset;
+    const typed = state.markDrafts.get(id)?.[qi];
+    if (typed !== undefined) input.value = typed;
+    input.addEventListener("input", () => {
+      if (!state.markDrafts.has(id)) state.markDrafts.set(id, {});
+      state.markDrafts.get(id)[qi] = input.value;
     });
   });
 
@@ -3117,7 +3190,7 @@ function wireDynamicEvents() {
       if (!attempt) return notify("Attempt not found.", "bad");
       const confirmed = confirm(
         `Let ${attempt.studentName} (${attempt.studentRollNo}) take this quiz again?\n\n` +
-        "Their earlier answers stay saved; they get one more attempt."
+        `Their earlier answers stay saved. They get one more attempt, with ${Math.max(1, Number(state.quizzes.find((q) => q.id === attempt.quizId)?.durationMin || 1))} minutes from now.`
       );
       if (!confirmed) return;
       const original = btn.innerHTML;
@@ -3151,9 +3224,12 @@ function wireDynamicEvents() {
       const marks = aiGradeTheoryQuestions(attempt, quiz);
       qsa(`[data-review-attempt="${attemptId}"]`).forEach((el) => {
         const qi = Number(el.dataset.qi);
-        if (marks[qi] != null) el.value = marks[qi];
+        if (marks[qi] != null) {
+          el.value = marks[qi];
+          el.dispatchEvent(new Event("input"));
+        }
       });
-      notify("Suggested marks filled in from the model answers. Check them, then press Save theory marks.", "info");
+      notify("Suggested marks filled in from the model answers. Check them, then press Save marks.", "info");
     });
   });
 
@@ -3200,6 +3276,12 @@ function wireDynamicEvents() {
         const qi = Number(el.dataset.qi);
         const max = Number(el.dataset.max || 0);
         const raw = String(el.value || "").trim();
+        // The card folds away after saving, so a forgotten box would not be noticed any more.
+        if (!raw && String(attempt.answers?.[qi] ?? "").trim()) {
+          notify(`Question ${qi + 1} has no marks yet. Enter the marks, or 0.`, "bad");
+          el.focus();
+          return;
+        }
         const value = raw ? Number(raw) : 0;
         if (!Number.isFinite(value) || value < 0 || value > max) {
           notify(`Invalid marks for Q${qi + 1}. Use 0 to ${max}.`, "bad");
@@ -3211,16 +3293,30 @@ function wireDynamicEvents() {
       }
       const mcqScore = Number(attempt.mcqScore ?? attempt.score ?? 0);
       const update = { theoryMarks, theoryScore, finalScore: mcqScore + theoryScore, theoryPending: false, reviewedBy: state.me.uid };
-      btn.disabled = true;
+      const saveButtons = qsa(`[data-save-attempt-review="${attemptId}"]`);
+      saveButtons.forEach((b) => { b.disabled = true; });
+      // The next student who still needs marks: first the ones below in the list, then from the top.
+      const ids = qsa("[data-attempt-row]").map((el) => el.dataset.attemptRow);
+      const at = ids.indexOf(attemptId);
+      const nextId = btn.dataset.openNext
+        ? [...ids.slice(at + 1), ...ids.slice(0, at)].find((id) => state.quizAttemptsReview.some((x) => x.id === id && x.quizId === quiz.id && x.theoryPending)) : "";
       try {
         await updateDoc(doc(db, "quizAttempts", attemptId), { ...update, reviewedAt: serverTimestamp() });
       } catch (err) {
-        btn.disabled = false;
+        saveButtons.forEach((b) => { b.disabled = false; });
         return notify(err.message || "Could not save the marks.", "bad");
       }
       Object.assign(attempt, update);
+      // The saved student folds to one line; the next one opens, or the list stays at this place.
+      state.markDrafts.delete(attemptId);
+      state.attemptOpen.delete(attemptId);
+      if (nextId) state.attemptOpen.add(nextId);
       await redrawAttempts();
-      notify("Theory marks saved.", "ok");
+      qs(`[data-attempt-row="${nextId || attemptId}"]`)?.scrollIntoView({ block: nextId ? "start" : "center", behavior: "instant" });
+      if (nextId) qs(`[data-attempt-row="${nextId}"] [data-view-attempt]`)?.focus({ preventScroll: true });
+      const t = attemptTotals(quiz, attempt);
+      const left = state.quizAttemptsReview.filter((x) => x.quizId === quiz.id && x.theoryPending).length;
+      notify(`Marks saved for ${attempt.studentName || "the student"}: ${t.final} / ${t.total}. ${left ? `${left} left to mark.` : "Every student is marked."}`, "ok");
     });
   });
 
@@ -3457,8 +3553,10 @@ async function initAssignmentCreate() {
 async function boot() {
   state.me = await requireStaffRole(["teacher"]);
   qs("#whoami").textContent = `${state.me.name} (${state.me.email})`;
+  const clockReady = syncServerClock(); // quiz times are shown by the server's clock
   wireStaticEvents();
   await initAssignmentCreate();
+  await clockReady;
   await refreshData();
   startLiveSync();
 }
@@ -3466,6 +3564,7 @@ async function boot() {
 // Real-time sync: student submissions, quiz attempts and content changed from
 // another device (the mobile app, another browser) redraw this dashboard.
 function startLiveSync() {
+  setInterval(tickQuizClocks, 1000);
   const mine = (name) => query(collection(db, name), where("teacherId", "==", state.me.uid));
   const studentWork = new Set(["assignmentSubmissions", "quizAttempts", "assignmentAiReviews"]);
   watchLive({

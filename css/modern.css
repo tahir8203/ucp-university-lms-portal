@@ -606,3 +606,58 @@ html.in-app .app-auth .app-footer { display: none; }
   body.sidebar-collapsed.has-shell .container,
   body.sidebar-collapsed.has-shell .dashboard-tabs-shell { max-width: 1560px; }
 }
+
+/* ---- One timer for the whole class ---- */
+.quiz-left, .quiz-clock {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 10px 14px;
+  border-radius: 14px; background: var(--primary-soft); color: var(--primary-strong); font-size: 0.92rem; line-height: 1.45;
+}
+.quiz-left > i, .quiz-clock > i { flex: none; font-size: 1.15rem; }
+.quiz-left strong, .quiz-clock strong { font-variant-numeric: tabular-nums; font-size: 1.05em; }
+.quiz-left.is-low { background: var(--danger-soft); color: var(--danger); }
+.quiz-clock { margin: 12px 0 0; }
+.quiz-clock.is-over { background: var(--warn-soft); color: var(--warn); }
+.quiz-ends-at { margin: 6px 0 0; }
+#quizAttemptArea { scroll-margin-top: 80px; } /* the time left stays below the top bar */
+.quiz-time-up { border-top-color: var(--warn) !important; }
+.quiz-time-up .quiz-stopped-head > i, .quiz-time-up .quiz-stopped-head h4 { color: var(--warn); }
+
+/* ---- Time of one question: seconds and a bar that runs out ---- */
+.q-timer { margin: 4px 0 14px; padding: 10px 14px 12px; border-radius: 14px; background: var(--warn-soft); color: var(--warn); }
+.q-timer p { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-weight: 600; font-size: 0.95rem; }
+.q-timer strong { min-width: 1.4em; font-size: 1.7rem; line-height: 1; text-align: right; font-variant-numeric: tabular-nums; }
+.q-timer-track { height: 8px; border-radius: 999px; background: rgba(0, 0, 0, 0.1); overflow: hidden; }
+.q-timer-fill { height: 100%; width: 100%; border-radius: 999px; background: currentColor; transition: width 0.25s linear; }
+.q-timer.is-low { background: var(--danger); color: #fff; }
+.q-timer.is-low .q-timer-track { background: rgba(255, 255, 255, 0.35); }
+.quiz-q-note { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; color: var(--ink-2); font-weight: 600; font-size: 0.92rem; }
+.quiz-q-over { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; color: var(--danger); font-weight: 600; }
+.quiz-dot.is-over { background: var(--surface-hover) !important; color: var(--muted) !important; border-style: dashed !important; text-decoration: line-through; }
+#pasteMsg { margin: 6px 0 0; font-weight: 600; }
+#pasteMsg:empty { display: none; }
+@media (prefers-reduced-motion: reduce) { .q-timer-fill { transition: none; } .quiz-timer.is-low { animation: none; } }
+
+/* ---- Marking: a student whose marks are saved takes one line ---- */
+.rv-row { scroll-margin-top: 144px; } /* below the top bar and the row of tabs, which stay on the screen */
+.rv-line { display: flex; align-items: center; gap: 10px; min-width: 0; text-align: left; }
+.rv-line > i { flex: none; color: var(--ok); font-size: 1.1rem; }
+.rv-line > .rv-line-lock { display: none; color: var(--danger); font-size: 0.95rem; }
+.rv-line-who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-line-score { flex: none; font-variant-numeric: tabular-nums; }
+.rv-line .status-badge { flex: none; }
+.rv-line-actions { flex: none; display: flex; gap: 6px; }
+.rv-line-actions .ws-btn, .rv-line-actions .ws-btn + .ws-btn { margin: 0; min-height: 36px; padding: 4px 12px; }
+.rv-line-actions [data-unlock-attempt] .btn-label { display: none; }
+.rv-table .rv-row.is-marked td { padding-top: 6px; padding-bottom: 6px; }
+@media (max-width: 1240px) {
+  .rv-table .rv-row.is-marked { grid-column: 1 / -1; padding: 4px 10px; }
+  .rv-table .rv-row.is-marked td:first-child { padding: 2px 0 !important; }
+}
+@media (max-width: 520px) {
+  .rv-line { gap: 8px; }
+  /* Phones: the line keeps the name readable. The lock and "Allow re-attempt" are in the opened card. */
+  .rv-line .status-badge, .rv-line-actions [data-unlock-attempt], .rv-line-actions .btn-label { display: none !important; }
+  .rv-line > .rv-line-lock { display: block; }
+  .q-timer-more { display: none; }
+  .rv-line-actions .ws-btn { padding: 4px 10px; }
+}

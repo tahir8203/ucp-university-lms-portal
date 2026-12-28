@@ -19,6 +19,7 @@ import {
   startAfter,
   writeBatch,
   increment,
+  onSnapshot,
   ref,
   uploadBytes,
   getDownloadURL,
@@ -27,6 +28,8 @@ import { uploadFileToFirestore, fileHref } from "./fileStore.js";
 import { watchLive } from "./live.js";
 import { attemptReviewHtml, attemptSummaryHtml, attemptTotals } from "./quiz-review.js";
 import { notify, confirmDialog } from "./ui.js";
+import { serverNow, syncServerClock, clockIsTrusted, quizDurationMs, quizEndMsFor, questionSeconds, formatLeft, formatEnd } from "./quiz-time.js";
+import { guardTypedOnly } from "./no-paste.js";
 
 const state = {
   student: null,
@@ -301,16 +304,21 @@ function renderQuizzesList() {
     const attemptsUsed = attempts.filter((a) => !a.unlockedAt).length;
     const limitCount = Number(q.attemptLimit || 1);
     const isLockedByTeacher = attempt?.locked === true;
-    const canAttempt = q.acceptingAttempts && attemptsUsed < limitCount && !isLockedByTeacher;
+    // The timer of a quiz runs for the whole class from the moment it was published.
+    const endMs = quizEndMsFor(q, attempts);
+    const timeOver = !!endMs && serverNow() >= endMs;
+    const canAttempt = q.acceptingAttempts && !timeOver && attemptsUsed < limitCount && !isLockedByTeacher;
     const className = state.classes.find((c) => c.id === q.classId)?.name || q.classId;
     const total = (q.questions || []).reduce((sum, x) => sum + Number(x.type === "theory" ? (x.maxMarks || 5) : 1), 0);
     const badge = canAttempt ? "<span class='status-badge tone-green'>Open</span>"
       : isLockedByTeacher ? "<span class='status-badge tone-red'>Locked</span>"
       : attempt ? "<span class='status-badge tone-blue'>Done</span>"
+      : q.acceptingAttempts && timeOver ? "<span class='status-badge tone-slate'>Time over</span>"
       : "<span class='status-badge tone-slate'>Closed</span>";
     const blocked = isLockedByTeacher ? "Locked. Ask your teacher to unlock it."
+      : attemptsUsed >= limitCount ? "You have used all attempts."
       : !q.acceptingAttempts ? "Your teacher has not opened this quiz."
-      : "You have used all attempts.";
+      : `The time for this quiz is over. It ended at ${formatEnd(endMs)}.`;
     const score = attempt ? attemptTotals(q, attempt) : null;
     return `<article class="item quiz-card">
       <div class="quiz-card-head">
@@ -326,6 +334,7 @@ function renderQuizzesList() {
         <li><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Attempts ${attemptsUsed}/${limitCount}</li>
         <li><i class="bi bi-shield-check" aria-hidden="true"></i> Anti-cheat ${q.antiCheatEnabled !== false ? "on" : "off"}</li>
       </ul>
+      ${canAttempt && endMs ? `<p class="quiz-left"><i class="bi bi-stopwatch" aria-hidden="true"></i><span>The timer is running: <strong data-quiz-ends="${endMs}">${formatLeft((endMs - serverNow()) / 1000)}</strong> left. This quiz closes at ${formatEnd(endMs)}, whether or not you have started.</span></p>` : ""}
       <div class="inline-actions">
         ${canAttempt ? `<button data-start-quiz="${q.id}" type="button" class="btn-primary-solid"><i class="bi bi-play-fill" aria-hidden="true"></i> Start quiz</button>` : `<span class="meta">${blocked}</span>`}
         ${attempt ? (state.openResults.has(q.id)
@@ -336,7 +345,12 @@ function renderQuizzesList() {
     </article>`;
   }).join("") || emptyState("bi-patch-question", "No quizzes yet", "Quizzes your teacher publishes will appear here.");
 
-  qsa("[data-start-quiz]").forEach((btn) => btn.addEventListener("click", () => startQuiz(btn.dataset.startQuiz)));
+  qsa("[data-start-quiz]").forEach((btn) => btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    if (!clockIsTrusted()) await syncServerClock({ force: true }); // the end time must not depend on this phone's clock
+    btn.disabled = false;
+    startQuiz(btn.dataset.startQuiz);
+  }));
   qsa("[data-view-result]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const quiz = state.quizzes.find((q) => q.id === btn.dataset.viewResult);
@@ -349,8 +363,23 @@ function renderQuizzesList() {
   });
 }
 
+let pasteNoticeAt = 0; // the "no pasting" notice is not stacked when someone keeps trying
+
+// Counts down the time left in the list, and closes a quiz there when its time ends.
+function tickQuizList() {
+  let ended = false;
+  qsa("[data-quiz-ends]").forEach((el) => {
+    const left = (Number(el.dataset.quizEnds) - serverNow()) / 1000;
+    if (left <= 0) ended = true;
+    el.textContent = formatLeft(left);
+    el.closest(".quiz-left")?.classList.toggle("is-low", left <= 60);
+  });
+  // While a quiz is open the list is not redrawn, so nothing moves under the student's finger.
+  if (ended && (!quizRuntime || quizRuntime.endReason)) renderQuizzesList();
+}
+
 // The quiz in progress is saved on this device after every answer, so a reload, a crash or a
-// dropped connection does not lose it. The deadline is fixed when the quiz starts, so time
+// dropped connection does not lose it. The end time is the same for the whole class, so time
 // keeps running while the page is closed.
 const QUIZ_SAVE_PREFIX = "lms_quiz_";
 function quizSaveKey(quizId) {
@@ -367,7 +396,10 @@ function persistQuizRuntime() {
       lockedMcq: quizRuntime.lockedMcq,
       attemptNo: quizRuntime.attemptNo,
       attemptSeq: quizRuntime.attemptSeq,
-      questionSecondsLeft: quizRuntime.questionSecondsLeft,
+      questionEndMs: quizRuntime.questionEndMs,
+      questionClosed: quizRuntime.questionClosed,
+      sharedTimer: quizRuntime.sharedTimer,
+      endReason: quizRuntime.endReason,
       violations: quizRuntime.violations,
       violationLog: quizRuntime.violationLog,
       antiCheat: quizRuntime.antiCheat,
@@ -390,6 +422,7 @@ function clearSavedQuiz(quizId) {
 
 function clearQuizRuntime() {
   if (quizRuntime?.timer) clearInterval(quizRuntime.timer);
+  quizRuntime?.unwatch?.();
   if (quizRuntime?.tickHandler) {
     document.removeEventListener("visibilitychange", quizRuntime.tickHandler);
     window.removeEventListener("focus", quizRuntime.tickHandler);
@@ -400,15 +433,97 @@ function clearQuizRuntime() {
   document.body.classList.remove("quiz-in-progress");
 }
 
-function getQuestionTimerSeconds(question) {
-  return Math.max(0, Number(question?.questionTimeSec || 0));
+// ---- Time of one question. It starts when the question is opened for the first time and keeps
+// running, also when the student looks at another question, leaves the page or reloads it.
+function questionSecondsLeft(i) {
+  const limit = questionSeconds(quizRuntime.quiz.questions[i]);
+  if (!limit) return Infinity;
+  const end = quizRuntime.questionEndMs[i];
+  return end ? Math.max(0, (end - serverNow()) / 1000) : limit;
 }
 
-function formatTimerMinutes(totalSeconds) {
-  const s = Math.max(0, Math.ceil(Number(totalSeconds) || 0));
-  const m = Math.floor(s / 60);
-  const sec = s % 60;
-  return `${m}:${String(sec).padStart(2, "0")}`;
+const isAnswered = (answer) => answer !== null && String(answer).trim() !== "";
+
+/** The next question that still needs an answer and has time left, or -1. */
+function nextOpenQuestion(from) {
+  const { quiz, answers, lockedMcq, questionClosed } = quizRuntime;
+  const count = quiz.questions.length;
+  for (let step = 1; step < count; step += 1) {
+    const i = (from + step) % count;
+    if (!lockedMcq[i] && !questionClosed[i] && !isAnswered(answers[i]) && questionSecondsLeft(i) > 0) return i;
+  }
+  return -1;
+}
+
+// The time of the question on the screen has ended: close it and go on with the quiz.
+function closeQuestionForTime(i) {
+  quizRuntime.questionClosed[i] = true;
+  const next = nextOpenQuestion(i);
+  const canStillWrite = quizRuntime.quiz.questions.some((q, n) => q.type === "theory" && !quizRuntime.questionClosed[n]);
+  if (next < 0 && !canStillWrite) {
+    endQuiz("question_timer"); // nothing is left to answer
+    return;
+  }
+  if (next >= 0) quizRuntime.idx = next;
+  // Said inside the quiz, not in a pop-up: a pop-up could cover the Next button while the seconds run.
+  quizRuntime.note = next >= 0 ? `Time is over for question ${i + 1}. You are now on question ${next + 1}.` : "";
+  persistQuizRuntime();
+  renderQuizAttemptArea();
+}
+
+// The quiz is over (time finished): nothing can be answered any more and the answers are sent
+// until they arrive.
+async function endQuiz(reason) {
+  const runtime = quizRuntime;
+  if (!runtime || runtime.endReason || runtime.checkingClock) return;
+  if (reason !== "question_timer" && !clockIsTrusted()) {
+    // The device slept or its clock was changed: ask the server before closing the quiz.
+    runtime.checkingClock = true;
+    await syncServerClock({ force: true });
+    runtime.checkingClock = false;
+    if (quizRuntime !== runtime || runtime.submitting || serverNow() < runtime.endAtMs) return;
+  }
+  runtime.endReason = reason;
+  persistQuizRuntime();
+  renderQuizAttemptArea();
+  submitQuiz({ skipConfirm: true, reason });
+}
+
+function paintQuizTimers() {
+  const totalEl = qs("#quizTimeLeft");
+  if (totalEl) {
+    totalEl.textContent = formatLeft(quizRuntime.secondsLeft);
+    totalEl.closest(".quiz-timer")?.classList.toggle("is-low", quizRuntime.secondsLeft <= 60);
+  }
+  const box = qs("#questionTimer");
+  if (!box) return;
+  const limit = questionSeconds(quizRuntime.quiz.questions[quizRuntime.idx]);
+  const left = questionSecondsLeft(quizRuntime.idx);
+  qs("#questionTimeLeft").textContent = String(Math.ceil(left));
+  box.classList.toggle("is-low", left <= 10);
+  box.querySelector(".q-timer-fill").style.width = `${Math.min(100, (left / limit) * 100)}%`;
+}
+
+// The teacher can give more time (or start the quiz again) while students are inside it.
+function watchRunningQuiz() {
+  const runtime = quizRuntime;
+  runtime.unwatch = onSnapshot(doc(db, "quizzes", runtime.quiz.id), (snap) => {
+    if (quizRuntime !== runtime || !runtime.sharedTimer || runtime.stopped || runtime.endReason || !snap.exists()) return;
+    const now = snap.data();
+    if (now.status !== "published" || !now.startedAt) return;
+    const endMs = quizEndMsFor(now, state.quizAttempts.filter((a) => a.quizId === runtime.quiz.id));
+    const listed = state.quizzes.find((q) => q.id === runtime.quiz.id);
+    if (listed) Object.assign(listed, { startedAt: now.startedAt, durationMin: now.durationMin });
+    if (!endMs || Math.abs(endMs - runtime.endAtMs) < 1000) return;
+    qsa(`[data-quiz-ends="${runtime.endAtMs}"]`).forEach((el) => { el.dataset.quizEnds = String(endMs); });
+    runtime.endAtMs = endMs;
+    runtime.secondsLeft = Math.max(0, (endMs - serverNow()) / 1000);
+    persistQuizRuntime();
+    const endsAt = qs("#quizEndsAt");
+    if (endsAt) endsAt.textContent = formatEnd(endMs);
+    paintQuizTimers();
+    notify(`Your teacher changed the quiz time. It now ends at ${formatEnd(endMs)}.`, "info");
+  }, () => {}); // no connection: the end time already known stays
 }
 
 function getAntiCheatLimit(quiz) {
@@ -445,7 +560,7 @@ function stopQuizForAntiCheat() {
   if (!quizRuntime) return;
   if (!quizRuntime.stopped) {
     quizRuntime.stopped = true;
-    quizRuntime.stoppedAtMs = Date.now();
+    quizRuntime.stoppedAtMs = serverNow();
   }
   persistQuizRuntime();
   renderQuizAttemptArea();
@@ -456,7 +571,7 @@ function attachAntiCheat() {
   if (!quizRuntime?.antiCheat) return;
   const limit = quizRuntime.antiCheatLimit;
   const reportViolation = (reason, leave = false) => {
-    if (!quizRuntime || quizRuntime.submitting || quizRuntime.stopped) return;
+    if (!quizRuntime || quizRuntime.submitting || quizRuntime.stopped || quizRuntime.endReason) return;
     const now = Date.now();
     if (leave) {
       if (quizRuntime.awaySinceMs) return;                          // still the same absence
@@ -464,7 +579,7 @@ function attachAntiCheat() {
       quizRuntime.awaySinceMs = now;
     }
     quizRuntime.violations = Number(quizRuntime.violations || 0) + 1;
-    const entry = { r: reason, t: Math.round((now - quizRuntime.startedAtMs) / 1000) };
+    const entry = { r: reason, t: Math.max(0, Math.round((serverNow() - quizRuntime.startedAtMs) / 1000)) };
     if (leave) entry.leave = true;
     quizRuntime.violationLog = [...(quizRuntime.violationLog || []), entry].slice(-25);
     persistQuizRuntime();
@@ -528,14 +643,22 @@ function startQuiz(quizId, saved = null) {
   if (quizRuntime) return notify("Finish the quiz you already started first.", "info");
   const quizAttempts = state.quizAttempts.filter((a) => a.quizId === quiz.id);
   const attempts = quizAttempts.filter((a) => !a.unlockedAt).length;
+  const now = serverNow();
+  const classEndMs = quizEndMsFor(quiz, quizAttempts);
   if (!saved) {
     if (!quiz.acceptingAttempts) return notify("Your teacher has not opened this quiz yet.", "info");
     if (attempts >= Number(quiz.attemptLimit || 1)) return notify("You have used all attempts for this quiz.", "info");
     if (!(quiz.questions || []).length) return notify("This quiz has no questions yet.", "info");
+    if (classEndMs && now >= classEndMs) {
+      renderQuizzesList();
+      return notify("The time for this quiz is over.", "info");
+    }
   }
   const count = quiz.questions.length;
-  const totalSeconds = Number(quiz.durationMin || 1) * 60;
-  const startedAtMs = saved?.startedAtMs || Date.now();
+  // A quiz that was started before the shared timer existed keeps the end time it was given.
+  const sharedTimer = saved ? !!saved.sharedTimer : !!classEndMs;
+  const endAtMs = !saved ? (classEndMs || now + quizDurationMs(quiz))
+    : sharedTimer && classEndMs && now < saved.endAtMs ? classEndMs : saved.endAtMs;
   const fit = (arr, fill) => Array.from({ length: count }, (_, i) => (Array.isArray(arr) && arr[i] !== undefined ? arr[i] : fill(i)));
   quizRuntime = {
     quiz,
@@ -544,7 +667,8 @@ function startQuiz(quizId, saved = null) {
     lockedMcq: fit(saved?.lockedMcq, () => false),
     attemptNo: saved?.attemptNo || attempts + 1,
     attemptSeq: saved?.attemptSeq || quizAttempts.length + 1,
-    questionSecondsLeft: fit(saved?.questionSecondsLeft, (i) => getQuestionTimerSeconds(quiz.questions[i])),
+    questionEndMs: fit(saved?.questionEndMs, () => 0),
+    questionClosed: fit(saved?.questionClosed, () => false),
     violations: Number(saved?.violations || 0),
     violationLog: Array.isArray(saved?.violationLog) ? saved.violationLog : [],
     // Anti-cheat that was on when the attempt started stays on until it is submitted.
@@ -555,67 +679,49 @@ function startQuiz(quizId, saved = null) {
     awaySinceMs: Number(saved?.awaySinceMs || 0),
     awayMs: Number(saved?.awayMs || 0),
     lastReturnMs: 0,
-    startedAtMs,
-    secondsLeft: totalSeconds,
-    endAtMs: saved?.endAtMs || startedAtMs + totalSeconds * 1000,
-    lastTickMs: Date.now(),
+    startedAtMs: saved?.startedAtMs || now,
+    sharedTimer,
+    endAtMs,
+    secondsLeft: Math.max(0, (endAtMs - now) / 1000),
+    endReason: "",
+    checkingClock: false,
+    note: "",
     autoRetryAtMs: 0,
     timer: null,
     tickHandler: null,
+    unwatch: null,
   };
-  quizRuntime.secondsLeft = Math.max(0, (quizRuntime.endAtMs - Date.now()) / 1000);
   window.__lmsBusy = true;
   document.body.classList.add("quiz-in-progress");
   persistQuizRuntime();
   renderQuizAttemptArea();
   attachAntiCheat();
-  qs("#quizAttemptArea")?.scrollIntoView({ block: "start" });
-  // Wall-clock based tick: browsers throttle/pause setInterval in background
-  // tabs (especially mobile), so remaining time is always recomputed from
-  // Date.now() against a fixed deadline instead of counting interval fires.
+  qs("#quizAttemptArea")?.scrollIntoView({ block: "start", behavior: "instant" });
+  // Browsers slow down or pause timers in background tabs (especially on phones), so the time
+  // left is always worked out from the fixed end time instead of counting the ticks.
   const tick = () => {
     if (!quizRuntime || quizRuntime.submitting) return;
-    const now = Date.now();
-    const elapsedSec = Math.max(0, (now - quizRuntime.lastTickMs) / 1000);
-    quizRuntime.lastTickMs = now;
-    quizRuntime.secondsLeft = Math.max(0, (quizRuntime.endAtMs - now) / 1000);
-    if (quizRuntime.stopped) {
-      // Stopped by anti-cheat: nothing can be answered any more, the answers are sent until they arrive.
-      if (now >= quizRuntime.autoRetryAtMs) submitQuiz({ skipConfirm: true, reason: "anti_cheat" });
+    const time = serverNow();
+    quizRuntime.secondsLeft = Math.max(0, (quizRuntime.endAtMs - time) / 1000);
+    if (quizRuntime.stopped || quizRuntime.endReason) {
+      // The quiz has ended. If sending failed (no internet), try again every few seconds.
+      if (time >= quizRuntime.autoRetryAtMs) submitQuiz({ skipConfirm: true, reason: quizRuntime.stopped ? "anti_cheat" : quizRuntime.endReason });
       return;
-    }
-    const i = quizRuntime.idx;
-    const hasQuestionTimer = getQuestionTimerSeconds(quizRuntime.quiz.questions[i]) > 0;
-    if (hasQuestionTimer && quizRuntime.questionSecondsLeft[i] > 0) {
-      quizRuntime.questionSecondsLeft[i] = Math.max(0, quizRuntime.questionSecondsLeft[i] - elapsedSec);
     }
     if (quizRuntime.secondsLeft <= 0) {
-      // If sending fails (no internet), try again every few seconds instead of in a tight loop.
-      if (now >= quizRuntime.autoRetryAtMs) submitQuiz({ skipConfirm: true, reason: "timer" });
+      endQuiz("timer");
       return;
     }
-    if (hasQuestionTimer && quizRuntime.questionSecondsLeft[i] <= 0) {
-      if (i < quizRuntime.quiz.questions.length - 1) {
-        quizRuntime.idx = i + 1;
-        persistQuizRuntime();
-        renderQuizAttemptArea();
-      } else if (now >= quizRuntime.autoRetryAtMs) {
-        submitQuiz({ skipConfirm: true, reason: "question_timer" });
-      }
-    } else {
-      const totalEl = qs("#quizTimeLeft");
-      if (totalEl) {
-        totalEl.textContent = formatTimerMinutes(quizRuntime.secondsLeft);
-        totalEl.closest(".quiz-timer")?.classList.toggle("is-low", quizRuntime.secondsLeft <= 60);
-      }
-      const qTimer = qs("#questionTimeLeft");
-      if (qTimer) qTimer.textContent = formatTimerMinutes(quizRuntime.questionSecondsLeft[i]);
-    }
+    paintQuizTimers();
+    // While the page is hidden the next question is not opened, so its minute does not start unseen.
+    const i = quizRuntime.idx;
+    if (!document.hidden && !quizRuntime.lockedMcq[i] && !quizRuntime.questionClosed[i] && questionSecondsLeft(i) <= 0) closeQuestionForTime(i);
   };
   quizRuntime.tickHandler = tick;
-  quizRuntime.timer = setInterval(tick, 500);
+  quizRuntime.timer = setInterval(tick, 250);
   document.addEventListener("visibilitychange", tick);
   window.addEventListener("focus", tick);
+  watchRunningQuiz();
 }
 
 // After a reload or a crash: pick the saved quiz up again, or submit it if its time ran out meanwhile.
@@ -638,9 +744,9 @@ function resumeSavedQuiz() {
       // The quiz had already reached the last warning: reloading the page does not open it again.
       notify("This quiz was stopped by anti-cheat. Your saved answers are being submitted.", "info");
       stopQuizForAntiCheat();
-    } else if (Date.now() >= saved.endAtMs) {
+    } else if (saved.endReason || serverNow() >= quizRuntime.endAtMs) {
       notify("The time for your quiz ran out while you were away. Your saved answers are being submitted.", "info");
-      submitQuiz({ skipConfirm: true, reason: "resume_expired" });
+      endQuiz(saved.endReason || "resume_expired");
     } else {
       notify("Your quiz was restored with your saved answers. The timer kept running while you were away.", "info");
     }
@@ -667,14 +773,42 @@ function renderQuizAttemptArea() {
     qs("#quizResendBtn")?.addEventListener("click", () => submitQuiz({ skipConfirm: true, reason: "anti_cheat" }));
     return;
   }
-  const q = quizRuntime.quiz.questions[quizRuntime.idx];
+  if (quizRuntime.endReason) {
+    const allClosed = quizRuntime.endReason === "question_timer";
+    qs("#quizAttemptArea").innerHTML = `<article class="item quiz-attempt-card quiz-stopped quiz-time-up">
+      <div class="quiz-stopped-head"><i class="bi bi-alarm" aria-hidden="true"></i><div>
+        <h4>Time is over</h4>
+        <p>${escapeHtml(quizRuntime.quiz.title)}</p>
+      </div></div>
+      <p>${allClosed ? "The time of the last question has ended and every question is closed." : "The quiz time has ended."} No more questions can be answered. The answers you had given are sent to your teacher.</p>
+      <p id="quizAntiCheatMsg" class="meta" role="status">Sending your answers...</p>
+      <div class="quiz-attempt-actions"><button id="quizResendBtn" type="button" class="quiz-submit-btn" hidden><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Send now</button></div>
+    </article>`;
+    qs("#quizResendBtn")?.addEventListener("click", () => submitQuiz({ skipConfirm: true, reason: quizRuntime.endReason }));
+    return;
+  }
+  const at = quizRuntime.idx;
+  const q = quizRuntime.quiz.questions[at];
+  const limitSeconds = questionSeconds(q);
+  const locked = !!quizRuntime.lockedMcq[at];
+  if (limitSeconds && !locked && !quizRuntime.questionEndMs[at]) {
+    quizRuntime.questionEndMs[at] = serverNow() + limitSeconds * 1000; // opened for the first time: its time starts now
+    persistQuizRuntime();
+  }
+  if (!locked && questionSecondsLeft(at) <= 0) quizRuntime.questionClosed[at] = true;
+  const closed = !locked && quizRuntime.questionClosed[at];
+  const questionTimer = limitSeconds && !locked && !closed ? `<div class="q-timer" id="questionTimer" role="timer" aria-label="Time left for this question">
+      <p><i class="bi bi-hourglass-split" aria-hidden="true"></i> <strong id="questionTimeLeft">${Math.ceil(questionSecondsLeft(at))}</strong> <span>seconds left<span class="q-timer-more"> for this question</span></span></p>
+      <div class="q-timer-track"><div class="q-timer-fill"></div></div>
+    </div>` : "";
   const prompt = q.promptHtml || q.text || "";
   const options = q.type === "theory"
-    ? `<textarea id="theoryAnswer" rows="6" class="quiz-theory-input" placeholder="Write your answer here...">${escapeHtml(String(quizRuntime.answers[quizRuntime.idx] || ""))}</textarea>`
+    ? `<textarea id="theoryAnswer" rows="6" class="quiz-theory-input" autocomplete="off" placeholder="Type your answer here. Pasting is turned off." ${closed ? "readonly" : ""}>${escapeHtml(String(quizRuntime.answers[at] || ""))}</textarea>
+      <p id="pasteMsg" class="bad" role="status"></p>`
     : q.options.map((opt, i) => {
       const key = i + 1;
-      const isChecked = quizRuntime.answers[quizRuntime.idx] === key;
-      const disabled = quizRuntime.lockedMcq[quizRuntime.idx] ? "disabled" : "";
+      const isChecked = quizRuntime.answers[at] === key;
+      const disabled = locked || closed ? "disabled" : "";
       const letter = String.fromCharCode(64 + key);
       return `<label class="quiz-option${isChecked ? " selected" : ""}${disabled ? " is-disabled" : ""}">
         <input type="radio" name="qopt" value="${key}" ${isChecked ? "checked" : ""} ${disabled}/>
@@ -685,27 +819,34 @@ function renderQuizAttemptArea() {
   const total = quizRuntime.quiz.questions.length;
   const isFirst = quizRuntime.idx === 0;
   const isLast = quizRuntime.idx === total - 1;
-  const isAnswered = (a) => a !== null && String(a).trim() !== "";
   const answeredCount = quizRuntime.answers.filter(isAnswered).length;
   const progressPct = Math.round((answeredCount / total) * 100);
   const limit = quizRuntime.antiCheatLimit;
   const warned = Number(quizRuntime.violations || 0);
-  const dots = quizRuntime.quiz.questions.map((_, i) => `<button type="button" class="quiz-dot${i === quizRuntime.idx ? " is-current" : ""}${isAnswered(quizRuntime.answers[i]) ? " is-answered" : ""}" data-goto-q="${i}" aria-label="Question ${i + 1}${isAnswered(quizRuntime.answers[i]) ? ", answered" : ""}">${i + 1}</button>`).join("");
+  const dots = quizRuntime.quiz.questions.map((_, i) => {
+    const done = isAnswered(quizRuntime.answers[i]);
+    const over = !done && (quizRuntime.questionClosed[i] || questionSecondsLeft(i) <= 0);
+    return `<button type="button" class="quiz-dot${i === at ? " is-current" : ""}${done ? " is-answered" : ""}${over ? " is-over" : ""}" data-goto-q="${i}" aria-label="Question ${i + 1}${done ? ", answered" : over ? ", time over" : ""}">${i + 1}</button>`;
+  }).join("");
   qs("#quizAttemptArea").innerHTML = `<article class="item quiz-attempt-card">
     <div class="quiz-attempt-head">
       <h4>${escapeHtml(quizRuntime.quiz.title)}</h4>
       <div class="quiz-attempt-timers">
-        <span class="quiz-timer${quizRuntime.secondsLeft <= 60 ? " is-low" : ""}"><i class="bi bi-stopwatch" aria-hidden="true"></i> <span id="quizTimeLeft">${formatTimerMinutes(quizRuntime.secondsLeft)}</span></span>
-        ${getQuestionTimerSeconds(q) > 0 ? `<span class="chip chip-amber">This question: <span id="questionTimeLeft">${formatTimerMinutes(quizRuntime.questionSecondsLeft[quizRuntime.idx])}</span></span>` : ""}
+        <span class="quiz-timer${quizRuntime.secondsLeft <= 60 ? " is-low" : ""}" title="Time left for the whole quiz"><i class="bi bi-stopwatch" aria-hidden="true"></i> <span class="visually-hidden">Time left for the whole quiz</span> <span id="quizTimeLeft">${formatLeft(quizRuntime.secondsLeft)}</span></span>
       </div>
     </div>
+    <p class="quiz-ends-at meta">Quiz ends at <span id="quizEndsAt">${formatEnd(quizRuntime.endAtMs)}</span></p>
     <div class="quiz-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${answeredCount}"><div class="quiz-progress-fill" style="width:${progressPct}%"></div></div>
     <p class="quiz-attempt-qno"><strong>Question ${quizRuntime.idx + 1} of ${total}</strong> <span class="meta">· ${answeredCount} answered</span></p>
     <p id="quizAntiCheatMsg" class="bad" role="alert">${quizRuntime.antiCheat && warned ? antiCheatWarningText() : ""}</p>
+    ${quizRuntime.note ? `<p class="quiz-q-note" role="status"><i class="bi bi-alarm" aria-hidden="true"></i> ${escapeHtml(quizRuntime.note)}</p>` : ""}
+    ${questionTimer}
     <div class="quiz-attempt-prompt">${prompt}</div>
     ${q.imageDataUrl ? `<p><img src="${q.imageDataUrl}" alt="question image" class="quiz-attempt-image"></p>` : ""}
     <div class="quiz-options-list">${options}</div>
-    ${q.type !== "theory" && quizRuntime.lockedMcq[quizRuntime.idx] ? "<p class='meta'><i class='bi bi-lock' aria-hidden='true'></i> Answer saved. It cannot be changed.</p>" : (q.type !== "theory" ? "<p class='meta'>Choose carefully: an answer cannot be changed once selected.</p>" : "")}
+    ${closed ? "<p class='quiz-q-over'><i class='bi bi-alarm' aria-hidden='true'></i> The time for this question is over. It is closed.</p>"
+      : locked ? "<p class='meta'><i class='bi bi-lock' aria-hidden='true'></i> Answer saved. It cannot be changed.</p>"
+      : q.type !== "theory" ? `<p class='meta'>Choose carefully: an answer cannot be changed once selected. The ${limitSeconds} seconds keep running if you go to another question.</p>` : ""}
     <div class="quiz-attempt-actions">
       <button id="prevQBtn" type="button" ${isFirst ? "disabled" : ""}><i class="bi bi-arrow-left" aria-hidden="true"></i> Previous</button>
       ${isLast
@@ -718,14 +859,29 @@ function renderQuizAttemptArea() {
       ${isLast ? "" : `<button id="submitQuizBtn" type="button" class="quiz-submit-early">Finish and submit</button>`}
     </div>
   </article>`;
+  paintQuizTimers();
   if (q.type === "theory") {
-    qs("#theoryAnswer")?.addEventListener("input", (e) => {
-      quizRuntime.answers[quizRuntime.idx] = e.target.value;
-      persistQuizRuntime();
+    guardTypedOnly(qs("#theoryAnswer"), {
+      onText: (value) => {
+        if (!quizRuntime || quizRuntime.questionClosed[at]) return;
+        quizRuntime.answers[at] = value;
+        persistQuizRuntime();
+        const msg = qs("#pasteMsg");
+        if (msg) msg.textContent = "";
+      },
+      onBlocked: (e) => {
+        const text = "Pasting is not allowed. Type the answer yourself.";
+        const msg = qs("#pasteMsg");
+        if (msg) msg.textContent = text;
+        // With anti-cheat on, a paste already shows its own warning.
+        if ((quizRuntime?.antiCheat && e.type === "paste") || Date.now() - pasteNoticeAt < 5000) return;
+        pasteNoticeAt = Date.now();
+        notify(text, "bad");
+      },
     });
   } else {
     qsa('input[name="qopt"]').forEach((r) => r.addEventListener("change", (e) => {
-      if (quizRuntime.lockedMcq[quizRuntime.idx]) return;
+      if (quizRuntime.lockedMcq[quizRuntime.idx] || quizRuntime.questionClosed[quizRuntime.idx]) return;
       quizRuntime.answers[quizRuntime.idx] = normalizeMcqKey(e.target.value);
       quizRuntime.lockedMcq[quizRuntime.idx] = true;
       persistQuizRuntime();
@@ -733,6 +889,7 @@ function renderQuizAttemptArea() {
     }));
   }
   const goTo = (index) => {
+    quizRuntime.note = "";
     quizRuntime.idx = Math.min(Math.max(0, index), quizRuntime.quiz.questions.length - 1);
     persistQuizRuntime();
     renderQuizAttemptArea();
@@ -787,10 +944,11 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
   const quiz = runtime.quiz;
   const answers = [...runtime.answers];
   if (runtime.stopped) reason = "anti_cheat";
+  else if (runtime.endReason) reason = runtime.endReason;
   const submitBtns = qsa("#submitQuizBtn, #nextQBtn, #prevQBtn, #quizResendBtn");
   submitBtns.forEach((b) => { b.disabled = true; });
   const statusEl = qs("#quizAntiCheatMsg");
-  if (statusEl) { statusEl.className = "meta"; statusEl.textContent = runtime.stopped ? "Sending your answers..." : "Submitting your answers..."; }
+  if (statusEl) { statusEl.className = "meta"; statusEl.textContent = runtime.stopped || runtime.endReason ? "Sending your answers..." : "Submitting your answers..."; }
   // One fixed document id per attempt, so sending twice (slow network, retry) can never create two attempts.
   const attemptRef = doc(db, "quizAttempts", `${quiz.id}_${keyForDoc(state.student.key)}_n${runtime.attemptSeq}`);
   try {
@@ -814,10 +972,10 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
     // If anti-cheat is enabled, lock the quiz for this student if violations detected
     const antiCheatTriggered = Number(runtime.violations || 0) > 0;
     const shouldLock = !!runtime.antiCheat && antiCheatTriggered;
-    // A stopped quiz ended when it was stopped, however long sending takes afterwards.
-    const endedAtMs = runtime.stoppedAtMs || Date.now();
+    // A quiz that was stopped or ran out of time ended at that moment, however long sending takes afterwards.
+    const endedAtMs = runtime.stoppedAtMs || Math.min(serverNow(), Math.max(runtime.endAtMs, runtime.startedAtMs));
     const durationSec = Math.max(0, Math.round((endedAtMs - runtime.startedAtMs) / 1000));
-    const awayMs = Number(runtime.awayMs || 0) + (runtime.awaySinceMs ? Math.max(0, endedAtMs - runtime.awaySinceMs) : 0);
+    const awayMs = Number(runtime.awayMs || 0) + (runtime.awaySinceMs ? Math.max(0, Math.min(Date.now() - runtime.awaySinceMs, endedAtMs - runtime.startedAtMs)) : 0);
     const attemptData = {
       quizId: quiz.id,
       classId: quiz.classId,
@@ -845,7 +1003,7 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
       violationLog: (runtime.violationLog || []).map((v) => ({ r: v.r, t: v.t, ...(v.a !== undefined ? { a: v.a } : {}) })),
       startedAtMs: runtime.startedAtMs,
       durationSec,
-      timeAllowedSec: Number(quiz.durationMin || 1) * 60,
+      timeAllowedSec: Math.round(quizDurationMs(quiz) / 1000),
       submitReason: reason,
       client: document.documentElement.classList.contains("in-app") ? "app" : "web",
     };
@@ -890,7 +1048,8 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
     renderQuizzesList();
     const why = reason === "anti_cheat" ? "The quiz was stopped after too many anti-cheat warnings and your answers were submitted."
       : reason === "manual" ? "Your answers have been recorded."
-      : "Time ran out, so your answers were submitted automatically.";
+      : reason === "question_timer" ? "The time of every question has ended, so your answers were submitted automatically."
+      : "The quiz time is over, so your answers were submitted automatically.";
     qs("#quizAttemptArea").innerHTML = `<div class="quiz-done"><i class="bi bi-check-circle-fill" aria-hidden="true"></i><div><h4>Quiz submitted</h4><p>${why} MCQ score: <strong>${mcqScore} / ${totalGradable}</strong>${totalTheoryPossible ? ". Short questions will be marked by your teacher" : ""}.</p></div></div>`;
     qs("#quizAttemptArea").scrollIntoView({ block: "nearest" });
     notify("Quiz submitted. Your answers have been recorded.", "ok");
@@ -898,7 +1057,7 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
     loadGamification().catch(() => {});
   } catch (err) {
     runtime.submitting = false;
-    runtime.autoRetryAtMs = Date.now() + 6000;
+    runtime.autoRetryAtMs = serverNow() + 6000;
     const auto = reason !== "manual";
     const text = `Could not submit${err?.code ? ` (${err.code})` : ""}. Your answers are saved on this device. Check your internet connection${auto ? "; trying again in a few seconds." : " and press Submit again."}`;
     if (quizRuntime === runtime) {
@@ -1379,6 +1538,7 @@ function wireStaticEvents() {
 }
 
 async function boot() {
+  const clockReady = syncServerClock();
   state.student = await requireStudentSession();
   state.studentId = state.student.id || state.student.rollNo.trim().toLowerCase().replaceAll(" ", "_");
   qs("#whoami").textContent = `${state.student.name} (${state.student.rollNo})`;
@@ -1407,6 +1567,9 @@ async function boot() {
   document.body.classList.remove("is-loading");
   const failed = results.find((r) => r.status === "rejected");
   if (failed) notify(`Some sections could not be loaded: ${failed.reason?.message || "network problem"}. Pull down or reload to try again.`, "bad");
+  await clockReady;
+  renderQuizzesList();
+  setInterval(tickQuizList, 1000);
   resumeSavedQuiz();
   startLiveSync();
 }
