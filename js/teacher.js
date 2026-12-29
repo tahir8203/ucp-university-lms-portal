@@ -1614,7 +1614,7 @@ function attemptDetailHtml(quiz, a) {
       </div>
       ${hasModelAnswers ? "" : "<p class='meta small'>Add a model answer to the short questions to get suggested marks.</p>"}`
     : "";
-  return `<div class="rv-detail-body">${attemptSummaryHtml(quiz, a, { who: "teacher" })}${attemptReviewHtml(quiz, a, { who: "teacher" })}${marking}</div>`;
+  return `<div class="rv-detail-body">${attemptSummaryHtml(quiz, a, { who: "teacher" })}${attemptReviewHtml(quiz, a)}${marking}</div>`;
 }
 
 function attemptRowHtml(quiz, a) {

@@ -1,7 +1,7 @@
 // Service worker: keeps a full copy of the portal on the device so pages open at once,
 // and downloads a new version in the background without interrupting anyone.
 // A new version waits until the app is reopened (or the person chooses "Update now").
-const VERSION = "v24-20261228-2";
+const VERSION = "v25-20261229-1";
 const CACHE_NAME = `university-lms-${VERSION}`;
 const CDN_CACHE = "university-lms-cdn-v1";
 const APP_SHELL = [
@@ -14,8 +14,8 @@ const APP_SHELL = [
   "./file.html",
   "./app.webmanifest",
   "./css/styles.css",
-  "./css/theme.css?v=20261228-2",
-  "./css/modern.css?v=20261228-2",
+  "./css/theme.css?v=20261229-1",
+  "./css/modern.css?v=20261229-1",
   "./js/firebase.js",
   "./js/auth.js",
   "./js/constants.js",
@@ -24,18 +24,18 @@ const APP_SHELL = [
   "./js/quiz-review.js",
   "./js/quiz-time.js",
   "./js/no-paste.js",
-  "./js/index.js?v=20261228-2",
-  "./js/login-ui.js?v=20261228-2",
-  "./js/admin.js?v=20261228-2",
+  "./js/index.js?v=20261229-1",
+  "./js/login-ui.js?v=20261229-1",
+  "./js/admin.js?v=20261229-1",
   "./js/admin-content.js",
   "./js/live.js",
-  "./js/teacher.js?v=20261228-2",
-  "./js/student.js?v=20261228-2",
+  "./js/teacher.js?v=20261229-1",
+  "./js/student.js?v=20261229-1",
   "./js/certificate.js",
   "./js/fileStore.js",
-  "./js/file-viewer.js?v=20261228-2",
-  "./js/pwa.js?v=20261228-2",
-  "./js/shell.js?v=20261228-2",
+  "./js/file-viewer.js?v=20261229-1",
+  "./js/pwa.js?v=20261229-1",
+  "./js/shell.js?v=20261229-1",
   "./assets/icon-192.png",
   "./assets/ucp-logo.png",
   "./assets/founder.jpg"

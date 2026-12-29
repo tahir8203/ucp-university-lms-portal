@@ -1,5 +1,6 @@
 // Shared quiz result helpers: one place that works out scores and draws the
-// question-by-question review used by the teacher, the student and the admin view.
+// question-by-question review. The review shows the correct answers, so it is for the teacher only;
+// the student page uses the summary (marks and counts).
 import { escapeHtml } from "./utils.js";
 
 export function mcqKey(raw) {
@@ -106,16 +107,15 @@ export function questionStats(quiz, attempts) {
 }
 
 /**
- * Question-by-question review of one attempt.
- * who: "teacher" shows the marks input for short questions and the model answer;
- *      "student" speaks to the student ("Your answer").
+ * Question-by-question review of one attempt, with the correct answers, the model answers and the
+ * marks input for short questions. Teacher only: never draw this on a student page.
  */
-export function attemptReviewHtml(quiz, attempt, { who = "teacher" } = {}) {
+export function attemptReviewHtml(quiz, attempt) {
   const questions = quiz?.questions || [];
   if (!attempt) return "<p class='ws-empty'>No attempt found.</p>";
   if (!questions.length) return "<p class='ws-empty'>The questions of this quiz are no longer available, so the answers cannot be shown.</p>";
   const answers = attempt.answers || [];
-  const mine = who === "student" ? "Your answer" : "Student's answer";
+  const mine = "Student's answer";
   const edited = answers.length !== questions.length
     ? `<p class="ws-note">This quiz was changed after the attempt (${answers.length} answers saved, ${questions.length} questions now). Answers are matched by question position.</p>` : "";
   const items = questions.map((q, i) => {
@@ -128,12 +128,10 @@ export function attemptReviewHtml(quiz, attempt, { who = "teacher" } = {}) {
       const badge = given === null
         ? `<span class="status-badge tone-amber">To mark · ${max}</span>`
         : `<span class="status-badge tone-${given >= max / 2 ? "green" : "red"}">${given} / ${max}</span>`;
-      const marking = who === "teacher"
-        ? `${q.theoryAnswer ? `<p class="rv-model"><span>Model answer</span>${escapeHtml(q.theoryAnswer)}</p>` : ""}
+      const marking = `${q.theoryAnswer ? `<p class="rv-model"><span>Model answer</span>${escapeHtml(q.theoryAnswer)}</p>` : ""}
            <label class="rv-mark">Marks (max ${max})
              <input data-review-attempt="${escapeHtml(attempt.id)}" data-qi="${i}" data-max="${max}" type="number" min="0" max="${max}" step="0.5" value="${given === null ? "" : given}" />
-           </label>`
-        : "";
+           </label>`;
       return `<li class="rv-q is-theory">
         <div class="rv-q-head"><span class="rv-q-no">Q${i + 1}</span><div class="rv-q-text">${prompt}${image}</div>${badge}</div>
         <div class="rv-answer ${answer ? "" : "is-empty"}"><span>${mine}</span>${answer ? escapeHtml(answer).replace(/\n/g, "<br>") : "Not answered"}</div>

@@ -26,7 +26,7 @@ import {
 } from "./firebase.js";
 import { uploadFileToFirestore, fileHref } from "./fileStore.js";
 import { watchLive } from "./live.js";
-import { attemptReviewHtml, attemptSummaryHtml, attemptTotals } from "./quiz-review.js";
+import { attemptSummaryHtml, attemptTotals } from "./quiz-review.js";
 import { notify, confirmDialog } from "./ui.js";
 import { serverNow, syncServerClock, clockIsTrusted, quizDurationMs, quizEndMsFor, questionSeconds, formatLeft, formatEnd } from "./quiz-time.js";
 import { guardTypedOnly } from "./no-paste.js";
@@ -278,13 +278,14 @@ function renderHelpingMaterials() {
     .join("") || emptyState("bi-folder2-open", "No helping material yet", "Notes, books and slides shared by your teacher will appear here.");
 }
 
+// After a quiz the student sees the marks only: no questions, no options, and nothing that tells which answer was right.
 function renderResultView(quiz, attempt) {
   if (!attempt) return "<p class='meta'>No attempt data found.</p>";
   const t = attemptTotals(quiz, attempt);
   return `<div class="result-card">
     <h4>Your result: ${t.final} / ${t.total} ${attempt.theoryPending ? "<span class='status-badge tone-amber'>Short questions to be marked</span>" : ""}</h4>
     ${attemptSummaryHtml(quiz, attempt)}
-    ${attemptReviewHtml(quiz, attempt, { who: "student" })}
+    <p class="meta result-note"><i class="bi bi-eye-slash" aria-hidden="true"></i> Questions and answers are not shown after a quiz. For any question about your marks, ask your teacher.</p>
   </div>`;
 }
 
@@ -338,8 +339,8 @@ function renderQuizzesList() {
       <div class="inline-actions">
         ${canAttempt ? `<button data-start-quiz="${q.id}" type="button" class="btn-primary-solid"><i class="bi bi-play-fill" aria-hidden="true"></i> Start quiz</button>` : `<span class="meta">${blocked}</span>`}
         ${attempt ? (state.openResults.has(q.id)
-          ? `<button data-view-result="${q.id}" type="button"><i class="bi bi-chevron-up" aria-hidden="true"></i> Hide my answers</button>`
-          : `<button data-view-result="${q.id}" type="button"><i class="bi bi-clipboard-data" aria-hidden="true"></i> View my answers</button>`) : ""}
+          ? `<button data-view-result="${q.id}" type="button"><i class="bi bi-chevron-up" aria-hidden="true"></i> Hide my result</button>`
+          : `<button data-view-result="${q.id}" type="button"><i class="bi bi-clipboard-data" aria-hidden="true"></i> View my result</button>`) : ""}
       </div>
       <div id="result_${q.id}">${attempt && state.openResults.has(q.id) ? renderResultView(q, attempt) : ""}</div>
     </article>`;
@@ -358,7 +359,7 @@ function renderQuizzesList() {
       const open = !state.openResults.has(quiz.id);
       if (open) state.openResults.add(quiz.id); else state.openResults.delete(quiz.id);
       box.innerHTML = open ? renderResultView(quiz, latestAttempt(quiz.id)) : "";
-      btn.innerHTML = open ? '<i class="bi bi-chevron-up" aria-hidden="true"></i> Hide my answers' : '<i class="bi bi-clipboard-data" aria-hidden="true"></i> View my answers';
+      btn.innerHTML = open ? '<i class="bi bi-chevron-up" aria-hidden="true"></i> Hide my result' : '<i class="bi bi-clipboard-data" aria-hidden="true"></i> View my result';
     });
   });
 }
