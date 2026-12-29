@@ -664,3 +664,13 @@ html.in-app .app-auth .app-footer { display: none; }
 
 /* The selected quiz tab is dark: white text and icon (theme.css gives every button dark text). */
 .quiz-subtabs .nav-link.active, .quiz-subtabs .nav-link.active i { color: #fff !important; }
+
+/* Quiz form: one time for all MCQs, one for all short questions */
+.quiz-times { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px 18px; padding: 14px; border: 1px solid var(--line, #dfe5ee); border-radius: 14px; }
+.quiz-time-set { display: grid; gap: 8px; align-content: start; }
+.quiz-time-set label { font-weight: 600; font-size: 0.88rem; }
+.quiz-time-set input { max-width: 140px; }
+.quiz-time-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+#quizForm .quiz-time-picks button { width: auto; min-height: 36px; padding: 0 12px; border-radius: 999px; font-size: 0.85rem; }
+#quizForm .quiz-time-picks button.is-on { background: var(--primary-strong) !important; border-color: var(--primary-strong) !important; color: #fff !important; }
+#quizTimeHint { grid-column: 1 / -1; margin: 0; }

@@ -27,8 +27,9 @@ import {
 import { uploadFileToFirestore, fileHref } from "./fileStore.js";
 import { watchLive } from "./live.js";
 import { attemptSummaryHtml, attemptTotals } from "./quiz-review.js";
+import { carriesAnswers, LOCK_OLD_QUIZZES_FROM } from "./quiz-key.js";
 import { notify, confirmDialog } from "./ui.js";
-import { serverNow, syncServerClock, clockIsTrusted, quizDurationMs, quizEndMsFor, questionSeconds, formatLeft, formatEnd } from "./quiz-time.js";
+import { serverNow, syncServerClock, clockIsTrusted, quizDurationMs, quizEndMsFor, questionSeconds, questionTimesText, formatLeft, formatEnd } from "./quiz-time.js";
 import { guardTypedOnly } from "./no-paste.js";
 
 const state = {
@@ -278,10 +279,13 @@ function renderHelpingMaterials() {
     .join("") || emptyState("bi-folder2-open", "No helping material yet", "Notes, books and slides shared by your teacher will appear here.");
 }
 
+const MARKS_COMING = "Your marks are being worked out. They will show here in a moment.";
+
 // After a quiz the student sees the marks only: no questions, no options, and nothing that tells which answer was right.
 function renderResultView(quiz, attempt) {
   if (!attempt) return "<p class='meta'>No attempt data found.</p>";
   const t = attemptTotals(quiz, attempt);
+  if (!t.marked) return `<div class="result-card"><h4>Quiz submitted</h4><p class="meta">${MARKS_COMING}</p></div>`;
   return `<div class="result-card">
     <h4>Your result: ${t.final} / ${t.total} ${attempt.theoryPending ? "<span class='status-badge tone-amber'>Short questions to be marked</span>" : ""}</h4>
     ${attemptSummaryHtml(quiz, attempt)}
@@ -327,11 +331,13 @@ function renderQuizzesList() {
           <h4>${escapeHtml(q.title)} ${badge}</h4>
           <p class="meta">Quiz ${escapeHtml(String(q.quizNumber ?? ""))} · ${escapeHtml(className)}</p>
         </div>
-        ${score ? `<div class="quiz-card-score"><strong>${score.final}/${score.total}</strong><span>${attempt.theoryPending ? "so far" : `${score.percent}%`}</span></div>` : ""}
+        ${score?.marked ? `<div class="quiz-card-score"><strong>${score.final}/${score.total}</strong><span>${attempt.theoryPending ? "so far" : `${score.percent}%`}</span></div>`
+          : score ? `<div class="quiz-card-score"><strong>…/${score.total}</strong><span>marking</span></div>` : ""}
       </div>
       <ul class="quiz-facts">
         <li><i class="bi bi-list-check" aria-hidden="true"></i> ${(q.questions || []).length} questions · ${total} marks</li>
         <li><i class="bi bi-stopwatch" aria-hidden="true"></i> ${Number(q.durationMin || 0)} minutes</li>
+        ${questionTimesText(q) ? `<li><i class="bi bi-hourglass-split" aria-hidden="true"></i> ${escapeHtml(questionTimesText(q).replace(/^e/, "E"))}</li>` : ""}
         <li><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Attempts ${attemptsUsed}/${limitCount}</li>
         <li><i class="bi bi-shield-check" aria-hidden="true"></i> Anti-cheat ${q.antiCheatEnabled !== false ? "on" : "off"}</li>
       </ul>
@@ -437,11 +443,14 @@ function clearQuizRuntime() {
 // ---- Time of one question. It starts when the question is opened for the first time and keeps
 // running, also when the student looks at another question, leaves the page or reloads it.
 function questionSecondsLeft(i) {
-  const limit = questionSeconds(quizRuntime.quiz.questions[i]);
+  const limit = questionSeconds(quizRuntime.quiz.questions[i], quizRuntime.quiz);
   if (!limit) return Infinity;
   const end = quizRuntime.questionEndMs[i];
   return end ? Math.max(0, (end - serverNow()) / 1000) : limit;
 }
+
+// Up to two minutes are shown in seconds, a longer time as 4:59.
+const questionClock = (left, limit) => (limit > 120 ? formatLeft(left) : String(Math.ceil(left)));
 
 const isAnswered = (answer) => answer !== null && String(answer).trim() !== "";
 
@@ -498,9 +507,9 @@ function paintQuizTimers() {
   }
   const box = qs("#questionTimer");
   if (!box) return;
-  const limit = questionSeconds(quizRuntime.quiz.questions[quizRuntime.idx]);
+  const limit = questionSeconds(quizRuntime.quiz.questions[quizRuntime.idx], quizRuntime.quiz);
   const left = questionSecondsLeft(quizRuntime.idx);
-  qs("#questionTimeLeft").textContent = String(Math.ceil(left));
+  qs("#questionTimeLeft").textContent = questionClock(left, limit);
   box.classList.toggle("is-low", left <= 10);
   box.querySelector(".q-timer-fill").style.width = `${Math.min(100, (left / limit) * 100)}%`;
 }
@@ -790,7 +799,7 @@ function renderQuizAttemptArea() {
   }
   const at = quizRuntime.idx;
   const q = quizRuntime.quiz.questions[at];
-  const limitSeconds = questionSeconds(q);
+  const limitSeconds = questionSeconds(q, quizRuntime.quiz);
   const locked = !!quizRuntime.lockedMcq[at];
   if (limitSeconds && !locked && !quizRuntime.questionEndMs[at]) {
     quizRuntime.questionEndMs[at] = serverNow() + limitSeconds * 1000; // opened for the first time: its time starts now
@@ -799,7 +808,7 @@ function renderQuizAttemptArea() {
   if (!locked && questionSecondsLeft(at) <= 0) quizRuntime.questionClosed[at] = true;
   const closed = !locked && quizRuntime.questionClosed[at];
   const questionTimer = limitSeconds && !locked && !closed ? `<div class="q-timer" id="questionTimer" role="timer" aria-label="Time left for this question">
-      <p><i class="bi bi-hourglass-split" aria-hidden="true"></i> <strong id="questionTimeLeft">${Math.ceil(questionSecondsLeft(at))}</strong> <span>seconds left<span class="q-timer-more"> for this question</span></span></p>
+      <p><i class="bi bi-hourglass-split" aria-hidden="true"></i> <strong id="questionTimeLeft">${questionClock(questionSecondsLeft(at), limitSeconds)}</strong> <span>${limitSeconds > 120 ? "" : "seconds "}left<span class="q-timer-more"> for this question</span></span></p>
       <div class="q-timer-track"><div class="q-timer-fill"></div></div>
     </div>` : "";
   const prompt = q.promptHtml || q.text || "";
@@ -847,7 +856,8 @@ function renderQuizAttemptArea() {
     <div class="quiz-options-list">${options}</div>
     ${closed ? "<p class='quiz-q-over'><i class='bi bi-alarm' aria-hidden='true'></i> The time for this question is over. It is closed.</p>"
       : locked ? "<p class='meta'><i class='bi bi-lock' aria-hidden='true'></i> Answer saved. It cannot be changed.</p>"
-      : q.type !== "theory" ? `<p class='meta'>Choose carefully: an answer cannot be changed once selected. The ${limitSeconds} seconds keep running if you go to another question.</p>` : ""}
+      : q.type === "theory" ? (limitSeconds ? "<p class='meta'>When the time of this question ends, what you have written is kept and the question closes.</p>" : "")
+      : `<p class='meta'>Choose carefully: an answer cannot be changed once selected. The time keeps running if you go to another question.</p>`}
     <div class="quiz-attempt-actions">
       <button id="prevQBtn" type="button" ${isFirst ? "disabled" : ""}><i class="bi bi-arrow-left" aria-hidden="true"></i> Previous</button>
       ${isLast
@@ -953,21 +963,12 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
   // One fixed document id per attempt, so sending twice (slow network, retry) can never create two attempts.
   const attemptRef = doc(db, "quizAttempts", `${quiz.id}_${keyForDoc(state.student.key)}_n${runtime.attemptSeq}`);
   try {
-    let score = 0;
-    const questionResults = quiz.questions.map((q, i) => {
-      if (q.type === "theory") return { correct: 0, total: 0, theory: true };
-      const chosenKey = normalizeMcqKey(answers[i]);
-      const correctKey = normalizeMcqKey(q.correctIndex);
-      const ok = chosenKey != null && correctKey != null && chosenKey === correctKey;
-      if (ok) score += 1;
-      return { correct: ok ? 1 : 0, total: 1, theory: false };
-    });
-    const totalGradable = questionResults.filter((r) => !r.theory).length;
+    // The page does not know the right answers. The server marks the attempt after it is saved (api/quiz-mark.js).
+    const totalGradable = quiz.questions.filter((q) => q.type !== "theory").length;
     const totalTheoryPossible = quiz.questions
       .filter((q) => q.type === "theory")
       .reduce((sum, q) => sum + Number(q.maxMarks || 5), 0);
     const totalPossible = totalGradable + totalTheoryPossible;
-    const mcqScore = score;
     const analyticsRef = doc(db, "quizAnalytics", quiz.id);
 
     // If anti-cheat is enabled, lock the quiz for this student if violations detected
@@ -986,10 +987,7 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
       studentName: state.student.name,
       studentRollNo: state.student.rollNo,
       answers,
-      score: mcqScore,
-      mcqScore,
       theoryScore: 0,
-      finalScore: mcqScore,
       theoryPending: totalTheoryPossible > 0,
       totalGradable,
       totalTheoryPossible,
@@ -1030,7 +1028,6 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
           classId: quiz.classId,
           teacherId: quiz.teacherId,
           attempts: increment(1),
-          totalScore: increment(score),
           totalGradable,
           updatedAt: serverTimestamp(),
         }, { merge: true });
@@ -1051,11 +1048,18 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
       : reason === "manual" ? "Your answers have been recorded."
       : reason === "question_timer" ? "The time of every question has ended, so your answers were submitted automatically."
       : "The quiz time is over, so your answers were submitted automatically.";
-    qs("#quizAttemptArea").innerHTML = `<div class="quiz-done"><i class="bi bi-check-circle-fill" aria-hidden="true"></i><div><h4>Quiz submitted</h4><p>${why} MCQ score: <strong>${mcqScore} / ${totalGradable}</strong>${totalTheoryPossible ? ". Short questions will be marked by your teacher" : ""}.</p></div></div>`;
+    qs("#quizAttemptArea").innerHTML = `<div class="quiz-done"><i class="bi bi-check-circle-fill" aria-hidden="true"></i><div><h4>Quiz submitted</h4><p>${why}${totalGradable ? ` <span id="quizDoneScore" role="status">${MARKS_COMING}</span>` : ""}${totalTheoryPossible ? " Short questions will be marked by your teacher." : ""}</p></div></div>`;
     qs("#quizAttemptArea").scrollIntoView({ block: "nearest" });
     notify("Quiz submitted. Your answers have been recorded.", "ok");
     renderMyClasses();
     loadGamification().catch(() => {});
+    if (totalGradable) {
+      requestQuizMarks({ attemptId: attemptRef.id }, 4).then((result) => {
+        const el = qs("#quizDoneScore");
+        if (el && result?.marking) el.innerHTML = `MCQ score: <strong>${result.marking.correct} / ${result.marking.mcqTotal}</strong>.`;
+        else if (el) el.textContent = "Your marks will appear in the quiz list soon.";
+      });
+    }
   } catch (err) {
     runtime.submitting = false;
     runtime.autoRetryAtMs = serverNow() + 6000;
@@ -1072,12 +1076,55 @@ async function submitQuiz({ skipConfirm = false, reason = "manual" } = {}) {
   }
 }
 
+// The server marks MCQs, because the right answers are not on this page. { attemptId } marks one attempt of this
+// student. { quizId } locks away the answers of a quiz that was saved the old way and marks its attempts.
+async function requestQuizMarks(body, tries = 1) {
+  for (let i = 0; i < tries; i += 1) {
+    if (i) await new Promise((resolve) => setTimeout(resolve, 2000 * i));
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) return null;
+      const res = await fetch("/api/quiz-mark", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+      const result = await res.json().catch(() => null);
+      if (res.ok && result) {
+        const row = result.marking && state.quizAttempts.find((a) => a.id === body.attemptId);
+        if (row) { row.marking = result.marking; if (!quizRuntime) renderQuizzesList(); }
+        return result;
+      }
+      if (res.status < 500 && res.status !== 429) return null; // asking again gives the same answer
+    } catch {
+      // no internet at this moment: try again
+    }
+  }
+  return null;
+}
+
+// Attempts that are not marked yet (the page was closed right after sending, or no internet), and quizzes saved
+// the old way. Each is asked for once per visit.
+const marksAskedFor = new Set();
+async function requestMissingMarks() {
+  const jobs = [
+    ...state.quizzes.filter((q) => serverNow() >= LOCK_OLD_QUIZZES_FROM && carriesAnswers(q.questions)).map((q) => ({ quizId: q.id })),
+    ...state.quizAttempts.filter((a) => {
+      const quiz = state.quizzes.find((q) => q.id === a.quizId);
+      return quiz && !carriesAnswers(quiz.questions) && !a.marking; // also when an old page saved 0, not knowing the answers
+    }).map((a) => ({ attemptId: a.id })),
+  ].filter((job) => !marksAskedFor.has(job.quizId || job.attemptId));
+  jobs.forEach((job) => marksAskedFor.add(job.quizId || job.attemptId));
+  for (const job of jobs) await requestQuizMarks(job);
+}
+
 async function loadQuizzesAndAttempts() {
   const [quizzes, attempts] = await Promise.all([fetchForClasses("quizzes"), fetchMine("quizAttempts")]);
   state.quizzes = quizzes.filter((q) => q.status !== "archived");
   state.quizAttempts = attempts;
   renderQuizzesList();
   renderMyClasses();
+  requestMissingMarks();
 }
 
 async function loadAssignments() {

@@ -23,9 +23,10 @@ import {
 } from "./firebase.js";
 import { uploadFileToFirestore, fileHref, loadFilePayload } from "./fileStore.js";
 import { watchLive } from "./live.js";
+import { carriesAnswers, splitAnswers, withAnswers, sameMarking, countAnswers, LOCK_OLD_QUIZZES_FROM } from "./quiz-key.js";
 import { attemptTotals, attemptStatus, attemptReviewHtml, attemptSummaryHtml, questionStats, formatDuration, submitReasonLabel, plainText, overLimitNote } from "./quiz-review.js";
 import { notify, confirmDialog } from "./ui.js";
-import { MCQ_SECONDS, serverNow, syncServerClock, quizEndMs, quizPhase, questionSeconds, formatLeft, formatEnd } from "./quiz-time.js";
+import { serverNow, syncServerClock, quizEndMs, quizPhase, questionSeconds, mcqSecondsOf, sqSecondsOf, withQuestionTimes, withoutCommonTimes, formatSeconds, questionTimesText, formatLeft, formatEnd } from "./quiz-time.js";
 
 const state = {
   me: null,
@@ -83,6 +84,72 @@ async function fetchMine(name, ...extra) {
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
+// The correct answers of saved quizzes are in quizKeys, which students cannot read. Everything else on this page
+// works with whole quizzes, so the two are put together here and taken apart again in saveQuiz().
+async function fetchQuizzes() {
+  const [quizzes, keys] = await Promise.all([
+    fetchMine("quizzes"),
+    fetchMine("quizKeys").catch((err) => { console.warn("Answer keys could not be loaded", err); return []; }),
+  ]);
+  const keyOf = new Map(keys.map((k) => [k.id, k]));
+  state.quizKeyIds = new Set(keyOf.keys());
+  state.unlockedQuizIds = new Set(Date.now() < LOCK_OLD_QUIZZES_FROM ? [] : quizzes.filter((q) => carriesAnswers(q.questions)).map((q) => q.id));
+  return quizzes.map((q) => withAnswers(q, keyOf.get(q.id)));
+}
+
+// Saves a quiz (new when quizId is empty) and its answer key in one step, so one can never be there without the other.
+async function saveQuiz(quizId, payload) {
+  const quizRef = quizId ? doc(db, "quizzes", quizId) : doc(collection(db, "quizzes"));
+  const { questions, answers } = splitAnswers(withQuestionTimes(payload.questions, payload));
+  const batch = writeBatch(db);
+  if (quizId) batch.update(quizRef, { ...payload, questions });
+  else batch.set(quizRef, { ...payload, questions, createdAt: serverTimestamp() });
+  batch.set(doc(db, "quizKeys", quizRef.id), {
+    teacherId: state.me.uid,
+    classId: payload.classId,
+    answers,
+    updatedAt: serverTimestamp(),
+    ...(state.quizKeyIds?.has(quizRef.id) ? {} : { sealedAt: serverTimestamp() }),
+  }, { merge: true });
+  await batch.commit();
+  return quizRef.id;
+}
+
+// The MCQ marks saved on the attempt; an attempt sent a moment ago may not have them yet, then they are counted here.
+const savedMcqScore = (quiz, attempt) => Number(attempt.mcqScore ?? attempt.score ?? (quiz ? attemptTotals(quiz, attempt).mcq : 0));
+
+async function deleteQuizAndKey(quizId) {
+  await deleteDoc(doc(db, "quizzes", quizId));
+  if (state.quizKeyIds?.has(quizId)) await deleteDoc(doc(db, "quizKeys", quizId));
+}
+
+// Asks the server (api/quiz-mark.js) to mark what is not marked yet: attempts of students who closed the page
+// right after sending, attempts after the answer key was corrected, and quizzes saved the old way.
+const marksAskedFor = new Map();
+async function requestMissingMarks() {
+  const settled = Date.now() / 1000 - 30; // a student's own page asks first
+  for (const quiz of state.quizzes) {
+    if (quiz.keyMissing) continue;
+    const open = state.quizAttemptsReview.filter((a) => a.quizId === quiz.id && Number(a.submittedAt?.seconds || 0) < settled
+      && !sameMarking(a.marking, countAnswers(quiz.questions, a.answers)));
+    if (!open.length && !state.unlockedQuizIds.has(quiz.id)) continue;
+    const ask = `${state.unlockedQuizIds.has(quiz.id)} ${quiz.updatedAt?.seconds} ${open.map((a) => a.id).sort().join()}`;
+    if (marksAskedFor.get(quiz.id) === ask) continue; // asked already: an attempt above the limit stays unmarked
+    marksAskedFor.set(quiz.id, ask);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      const res = await fetch("/api/quiz-mark", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ quizId: quiz.id }),
+      });
+      if (!res.ok) console.warn("Marking on the server failed", quiz.id, res.status);
+    } catch (err) {
+      console.warn("Marking on the server failed", quiz.id, err);
+    }
+  }
+}
+
 const bySubmittedDesc = (a, b) => (b.submittedAt?.seconds || 0) - (a.submittedAt?.seconds || 0);
 const byRoll = (a, b) => String(a.rollNo || a.studentRollNo || "").localeCompare(String(b.rollNo || b.studentRollNo || ""), undefined, { numeric: true });
 
@@ -134,8 +201,84 @@ function buildQuizPayload() {
     attemptLimit: Number(qs("#quizAttemptLimit").value || 1),
     antiCheatEnabled: !!qs("#quizAntiCheat").checked,
     antiCheatLimit: Math.max(1, Math.min(10, Number(qs("#quizAntiCheatLimit")?.value || 3))),
+    ...chosenTimes(),
     questions: state.quizQuestions.map(normalizeQuestion),
   };
+}
+
+// ---- Time of the questions: one box for all MCQs and one for all short questions.
+const chosenTimes = () => ({
+  mcqTimeSec: mcqSecondsOf({ mcqTimeSec: qs("#quizMcqSeconds").value }),
+  sqTimeSec: sqSecondsOf({ sqTimeSec: qs("#quizSqSeconds").value }),
+});
+
+// Puts the times and questions of a saved quiz or draft into the form.
+function openTimesAndQuestions(saved) {
+  const questions = (saved.questions || []).map(normalizeQuestion);
+  // A quiz from before these boxes: when all its questions of a type have the same time, that is the time for all.
+  const same = (theory) => {
+    const own = [...new Set(questions.filter((q) => (q.type === "theory") === theory).map((q) => q.questionTimeSec))];
+    return own.length === 1 ? own[0] : 0;
+  };
+  const times = { mcqTimeSec: mcqSecondsOf({ mcqTimeSec: saved.mcqTimeSec ?? same(false) }), sqTimeSec: sqSecondsOf({ sqTimeSec: saved.sqTimeSec ?? same(true) }) };
+  qs("#quizMcqSeconds").value = times.mcqTimeSec;
+  qs("#quizSqSeconds").value = times.sqTimeSec;
+  state.quizQuestions = withoutCommonTimes(questions, times);
+}
+
+// How long the questions take together, next to the time of the whole quiz.
+function timeNeeded(questions, times) {
+  const secs = questions.map((q) => questionSeconds(q, times));
+  const minutes = Math.ceil(secs.reduce((a, b) => a + b, 0) / 60);
+  return { minutes, open: questions.filter((q, i) => !secs[i]).length };
+}
+
+function paintQuizTimes() {
+  const times = chosenTimes();
+  qsa("[data-time-for]").forEach((group) => {
+    const now = group.dataset.timeFor === "quizMcqSeconds" ? times.mcqTimeSec : times.sqTimeSec;
+    group.querySelectorAll("[data-secs]").forEach((b) => {
+      b.classList.toggle("is-on", Number(b.dataset.secs) === now);
+      b.setAttribute("aria-pressed", String(Number(b.dataset.secs) === now));
+    });
+  });
+  const { minutes, open } = timeNeeded(state.quizQuestions, times);
+  const lasts = Number(qs("#quizDuration").value || 0);
+  const short = lasts > 0 && minutes > lasts;
+  const different = state.quizQuestions.filter((q) => q.questionTimeSec && questionSeconds(q, times) !== questionSeconds({ type: q.type }, times)).length;
+  const hint = qs("#quizTimeHint");
+  hint.classList.toggle("bad", short);
+  hint.textContent = `Every MCQ gets ${formatSeconds(times.mcqTimeSec)}. ${times.sqTimeSec ? `Every short question gets ${formatSeconds(times.sqTimeSec)}.` : "Short questions have no timer of their own."}`
+    + (different ? ` ${different} question${different === 1 ? " has" : "s have"} a different time.` : "")
+    + (minutes ? ` All questions together can take ${minutes} minute${minutes === 1 ? "" : "s"}${open ? ` plus the time for ${open} short question${open === 1 ? "" : "s"}` : ""}.` : "")
+    + (short ? ` The quiz lasts only ${lasts} minute${lasts === 1 ? "" : "s"}, so give it a longer duration.` : "");
+}
+
+// The chosen time is for all questions of that type, also for one that had another time before.
+function applyTimeToAll(theory) {
+  state.quizQuestions.forEach((q) => { if ((q.type === "theory") === theory) q.questionTimeSec = 0; });
+  paintQuizTimes();
+  const own = qs("#currentQuestionTimer");
+  const current = state.quizQuestions[state.activeQuestionIndex];
+  if (own && current) { own.value = current.questionTimeSec || ""; own.placeholder = questionSeconds(current, chosenTimes()) || "No timer"; }
+  scheduleDraftAutosave();
+}
+
+function wireQuizTimes() {
+  [["#quizMcqSeconds", false], ["#quizSqSeconds", true]].forEach(([id, theory]) => {
+    qs(id).addEventListener("input", () => applyTimeToAll(theory));
+    qs(id).addEventListener("change", () => { // show the time that is really used, also after an empty or too small number
+      const times = chosenTimes();
+      qs(id).value = theory ? times.sqTimeSec : times.mcqTimeSec;
+    });
+  });
+  qsa("[data-time-for] [data-secs]").forEach((btn) => btn.addEventListener("click", () => {
+    const box = qs(`#${btn.closest("[data-time-for]").dataset.timeFor}`);
+    box.value = btn.dataset.secs;
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }));
+  qs("#quizDuration").addEventListener("input", paintQuizTimes);
+  paintQuizTimes();
 }
 
 function setDraftStatus(text) {
@@ -152,6 +295,8 @@ function draftPayloadHash(payload) {
     attemptLimit: payload.attemptLimit,
     antiCheatEnabled: payload.antiCheatEnabled,
     antiCheatLimit: payload.antiCheatLimit,
+    mcqTimeSec: payload.mcqTimeSec,
+    sqTimeSec: payload.sqTimeSec,
     questions: payload.questions,
   });
 }
@@ -516,9 +661,9 @@ function exportQuizAttemptsCsv({ classId = "", quizId = "" } = {}) {
         escapeCsvCell(a.studentRollNo || ""),
         escapeCsvCell(a.attemptNo ?? ""),
         escapeCsvCell(timestampToText(a.submittedAt)),
-        escapeCsvCell(Number(a.mcqScore ?? a.score ?? 0)),
+        escapeCsvCell(savedMcqScore(quiz, a)),
         escapeCsvCell(Number(a.theoryScore || 0)),
-        escapeCsvCell(Number(a.finalScore ?? Number(a.mcqScore ?? a.score ?? 0) + Number(a.theoryScore || 0))),
+        escapeCsvCell(Number(a.finalScore ?? savedMcqScore(quiz, a) + Number(a.theoryScore || 0))),
         escapeCsvCell(Number(a.totalPossible || a.totalGradable || 0)),
         escapeCsvCell(a.theoryPending ? "Yes" : "No"),
         escapeCsvCell(quiz ? attemptTotals(quiz, a).percent : ""),
@@ -734,7 +879,7 @@ async function refreshData() {
   const [classes, lectures, quizzes, drafts, assignments, evalStats, threads, enrollments, submissions, attempts, evaluations] = await Promise.all([
     fetchMine("classes"),
     fetchMine("lectures"),
-    fetchMine("quizzes"),
+    fetchQuizzes(),
     fetchMine("quizDrafts"),
     fetchMine("assignments"),
     fetchMine("evaluationStats"),
@@ -777,6 +922,7 @@ async function refreshData() {
   wireHelpingEvents();
   wireDynamicEvents();
   document.body.classList.remove("is-loading");
+  requestMissingMarks();
 }
 
 function renderQuizPreview() {
@@ -941,6 +1087,7 @@ function wireHelpingEvents() {
 
 function renderQuestionBuilder() {
   renderQuizBuilderStats();
+  paintQuizTimes();
   renderAllQuestionsEditor();
   wireAllQuestionsEditor();
   if (!state.quizQuestions.length) {
@@ -998,8 +1145,8 @@ function renderQuestionBuilder() {
         <input id="currentQuestionMarks" type="number" min="1" step="1" value="${q.type === "mcq" ? 1 : Number(q.maxMarks || 5)}" ${q.type === "mcq" ? "disabled" : ""} />
       </label>
       <p class="meta">${q.type === "mcq" ? "MCQ marks are fixed to 1." : "Set marks for this short question."}</p>
-      <label>${q.type === "mcq" ? "Time for this MCQ (seconds)" : "Time for this question (seconds, optional)"}<input id="currentQuestionTimer" type="number" min="${q.type === "mcq" ? 5 : 0}" value="${questionSeconds(q)}" /></label>
-      <p class="meta">${q.type === "mcq" ? `Every MCQ has ${MCQ_SECONDS} seconds unless you change it here. When the time ends, the question closes and the quiz moves on.` : "0 means no separate time: the student can write until the quiz ends."}</p>
+      <label>Different time for this question only (seconds, optional)<input id="currentQuestionTimer" type="number" min="5" max="7200" value="${q.questionTimeSec || ""}" placeholder="${questionSeconds({ type: q.type }, chosenTimes()) || "No timer"}" /></label>
+      <p class="meta">Leave it empty: the time for all ${q.type === "mcq" ? "MCQs" : "short questions"} is set once in Quiz Setup.</p>
     </div>
   </div>`;
   const listEl = qs(".question-list");
@@ -1313,6 +1460,7 @@ function wireQuestionBuilderInputs() {
   });
   qs("#currentQuestionTimer")?.addEventListener("input", (e) => {
     current.questionTimeSec = Number(e.target.value || 0);
+    paintQuizTimes();
     scheduleDraftAutosave();
   });
   qs("#currentImage")?.addEventListener("change", async (e) => {
@@ -1544,7 +1692,7 @@ function quizHeadHtml(quiz, actionsHtml = "") {
       <div>
         <p class="ws-eyebrow">Quiz ${escapeHtml(String(quiz.quizNumber ?? "?"))} · ${escapeHtml(classNameById(quiz.classId))} ${st.badge ? `<span class="status-badge tone-${st.tone}">${escapeHtml(st.badge)}</span>` : ""}</p>
         <h3>${escapeHtml(quiz.title || "Untitled quiz")}</h3>
-        <p class="meta">${questions.length} questions · ${quizMarks(questions)} marks · ${Number(quiz.durationMin || 0)} min · anti-cheat ${quiz.antiCheatEnabled === false ? "off" : `on (${Number(quiz.antiCheatLimit || 3)} warnings)`}</p>
+        <p class="meta">${questions.length} questions · ${quizMarks(questions)} marks · ${Number(quiz.durationMin || 0)} min${questionTimesText(quiz) ? ` (${escapeHtml(questionTimesText(quiz))})` : ""} · anti-cheat ${quiz.antiCheatEnabled === false ? "off" : `on (${Number(quiz.antiCheatLimit || 3)} warnings)`}</p>
       </div>
       <div class="ws-actions">${actionsHtml}</div>
     </header>`;
@@ -1961,6 +2109,7 @@ function wireQuizFormAutosave() {
     qs(id).addEventListener("change", scheduleDraftAutosave);
   });
   qs("#quizAntiCheat").addEventListener("change", scheduleDraftAutosave);
+  wireQuizTimes();
 }
 
 // Asks before publishing, inside the page. The browser's own confirm() box is cancelled
@@ -1974,13 +2123,15 @@ async function askPublishQuiz(draft) {
     const klass = state.classes.find((c) => c.id === draft?.classId);
     const count = (draft?.questions || []).length;
     const minutes = Math.max(1, Number(draft?.durationMin || 1));
-    const mcqMinutes = Math.ceil((draft?.questions || []).filter((q) => q.type !== "theory").reduce((sum, q) => sum + questionSeconds(q), 0) / 60);
+    const needed = timeNeeded(draft?.questions || [], draft).minutes;
+    const times = questionTimesText(draft);
     const what = [draft?.title || `Quiz ${draft?.quizNumber || ""}`.trim(), klass?.name, `${count} question${count === 1 ? "" : "s"}`].filter(Boolean);
     const ok = await confirmDialog({
       title: "Publish this quiz?",
       body: `<p><strong>${escapeHtml(what[0])}</strong>${what.slice(1).map((t) => ` · ${escapeHtml(t)}`).join("")}</p>
         <p>The timer starts for <strong>every student at once</strong> when you press Publish. The quiz closes for the whole class after <strong>${minutes} minute${minutes === 1 ? "" : "s"}</strong>, also for students who opened it late or not at all.</p>
-        ${mcqMinutes > minutes ? `<p class="ws-note">The MCQs alone can take up to ${mcqMinutes} minutes, but the quiz lasts ${minutes}. Give it a longer time if every student should reach the last question.</p>` : ""}
+        ${times ? `<p>Question timer: <strong>${escapeHtml(times)}</strong>.</p>` : ""}
+        ${needed > minutes ? `<p class="ws-note">The questions can take up to ${needed} minutes, but the quiz lasts ${minutes}. Give it a longer time if every student should reach the last question.</p>` : ""}
         <label class="quiz-checkbox-row"><input id="publishAntiCheat" type="checkbox" ${antiCheatEnabled ? "checked" : ""} /> Anti-cheat on (tab switch / copy-paste protection)</label>`,
       okText: "Publish",
     });
@@ -2007,6 +2158,8 @@ async function publishDraft(draftId, { antiCheatEnabled } = {}) {
       attemptLimit: d.attemptLimit || 1,
       antiCheatEnabled: antiCheatEnabled !== undefined ? !!antiCheatEnabled : d.antiCheatEnabled !== false,
       antiCheatLimit: Math.max(1, Math.min(10, Number(d.antiCheatLimit || 3))),
+      mcqTimeSec: mcqSecondsOf(d),
+      sqTimeSec: sqSecondsOf(d),
       questions: (d.questions || []).map(normalizeQuestion),
       scheduledDate: d.scheduledDate || "",
       status: "published",
@@ -2015,11 +2168,7 @@ async function publishDraft(draftId, { antiCheatEnabled } = {}) {
       publishedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (existing) {
-      await updateDoc(doc(db, "quizzes", existing.id), payload);
-    } else {
-      await addDoc(collection(db, "quizzes"), { ...payload, createdAt: serverTimestamp() });
-    }
+    await saveQuiz(existing?.id || "", payload);
     await deleteDoc(doc(db, "quizDrafts", draftId));
     setDraftStatus("✓ Draft published successfully.");
   } catch (err) {
@@ -2038,7 +2187,7 @@ function resetQuizEditor() {
   qs("#quizAttemptLimit").value = "1";
   qs("#quizAntiCheat").checked = true;
   qs("#quizAntiCheatLimit").value = "3";
-  state.quizQuestions = [];
+  openTimesAndQuestions({}); // a new quiz: 60 seconds for an MCQ, no questions
   state.activeQuestionIndex = 0;
   state.draftDirty = false;
   state.lastDraftHash = "";
@@ -2593,7 +2742,7 @@ function wireStaticEvents() {
 
     if (quizId) {
       const old = state.quizzes.find((q) => q.id === quizId);
-      await updateDoc(doc(db, "quizzes", quizId), {
+      await saveQuiz(quizId, {
         ...payload,
         status: old?.status || "draft",
         acceptingAttempts: old?.acceptingAttempts || false,
@@ -2695,7 +2844,7 @@ function wireStaticEvents() {
     qs("#quizAttemptLimit").value = draft.attemptLimit || 1;
     qs("#quizAntiCheat").checked = draft.antiCheatEnabled !== false;
     qs("#quizAntiCheatLimit").value = draft.antiCheatLimit || 3;
-    state.quizQuestions = (draft.questions || []).map(normalizeQuestion);
+    openTimesAndQuestions(draft);
     state.activeQuestionIndex = 0;
     state.draftDirty = false;
     state.lastDraftHash = draftPayloadHash(buildQuizPayload());
@@ -2960,7 +3109,7 @@ function wireDynamicEvents() {
         ]);
         for (const d of enrollSnap.docs) await deleteDoc(doc(db, "enrollments", d.id));
         for (const d of lectureSnap.docs) await deleteDoc(doc(db, "lectures", d.id));
-        for (const d of quizSnap.docs) await deleteDoc(doc(db, "quizzes", d.id));
+        for (const d of quizSnap.docs) await deleteQuizAndKey(d.id);
         for (const d of draftSnap.docs) await deleteDoc(doc(db, "quizDrafts", d.id));
         for (const d of assignSnap.docs) await deleteDoc(doc(db, "assignments", d.id));
         await deleteDoc(doc(db, "classes", classId));
@@ -2987,7 +3136,7 @@ function wireDynamicEvents() {
       qs("#quizAttemptLimit").value = d.attemptLimit || 1;
       qs("#quizAntiCheat").checked = d.antiCheatEnabled !== false;
       qs("#quizAntiCheatLimit").value = d.antiCheatLimit || 3;
-      state.quizQuestions = (d.questions || []).map(normalizeQuestion);
+      openTimesAndQuestions(d);
       state.activeQuestionIndex = 0;
       state.draftDirty = false;
       state.lastDraftHash = draftPayloadHash(buildQuizPayload());
@@ -3032,6 +3181,8 @@ function wireDynamicEvents() {
     btn.addEventListener("click", () => {
       const row = state.quizzes.find((x) => x.id === btn.dataset.editQuiz);
       if (!row) return;
+      // Without its key every MCQ would open with option A as the right one, and saving would keep that.
+      if (row.keyMissing) return notify("The correct answers of this quiz could not be loaded, so it cannot be edited now. Reload the page and try again.", "bad");
       qs("#quizId").value = row.id;
       qs("#quizDraftId").value = "";
       qs("#quizClassId").value = row.classId;
@@ -3041,7 +3192,7 @@ function wireDynamicEvents() {
       qs("#quizAttemptLimit").value = row.attemptLimit || 1;
       qs("#quizAntiCheat").checked = row.antiCheatEnabled !== false;
       qs("#quizAntiCheatLimit").value = row.antiCheatLimit || 3;
-      state.quizQuestions = (row.questions || []).map(normalizeQuestion);
+      openTimesAndQuestions(row);
       state.activeQuestionIndex = 0;
       state.draftDirty = false;
       state.lastDraftHash = draftPayloadHash(buildQuizPayload());
@@ -3131,7 +3282,7 @@ function wireDynamicEvents() {
   fresh("[data-del-quiz]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (!confirm("Delete this quiz?")) return;
-      await deleteDoc(doc(db, "quizzes", btn.dataset.delQuiz));
+      await deleteQuizAndKey(btn.dataset.delQuiz);
       await refreshData();
       resetQuizEditor();
     });
@@ -3251,7 +3402,7 @@ function wireDynamicEvents() {
         const marks = aiGradeTheoryQuestions(attempt, quiz);
         if (!Object.keys(marks).length) continue;
         const theoryScore = Object.values(marks).reduce((sum, v) => sum + Number(v || 0), 0);
-        const mcqScore = Number(attempt.mcqScore ?? attempt.score ?? 0);
+        const mcqScore = savedMcqScore(quiz, attempt);
         const update = { theoryMarks: marks, theoryScore, finalScore: mcqScore + theoryScore, theoryPending: false, reviewedBy: state.me.uid, aiGraded: true };
         await updateDoc(doc(db, "quizAttempts", attempt.id), { ...update, reviewedAt: serverTimestamp() });
         Object.assign(attempt, update);
@@ -3291,7 +3442,7 @@ function wireDynamicEvents() {
         theoryMarks[qi] = value;
         theoryScore += value;
       }
-      const mcqScore = Number(attempt.mcqScore ?? attempt.score ?? 0);
+      const mcqScore = savedMcqScore(quiz, attempt);
       const update = { theoryMarks, theoryScore, finalScore: mcqScore + theoryScore, theoryPending: false, reviewedBy: state.me.uid };
       const saveButtons = qsa(`[data-save-attempt-review="${attemptId}"]`);
       saveButtons.forEach((b) => { b.disabled = true; });

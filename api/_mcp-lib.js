@@ -12,7 +12,10 @@ import crypto from "node:crypto";
 export const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || "quiz-lms-d8f96";
 // Public web API key of the Firebase project (same value the portal ships in js/firebase.js).
 export const FIREBASE_WEB_API_KEY = process.env.FIREBASE_WEB_API_KEY || "AIzaSyD5OUeGjmqJGOv-xW65aPM4YcFDTWgFxcQ";
-export const FIRESTORE = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
+// FIRESTORE_EMULATOR_HOST is only set on a developer's computer, for tests against a local database.
+const FIRESTORE_HOST = process.env.FIRESTORE_EMULATOR_HOST ? `http://${process.env.FIRESTORE_EMULATOR_HOST}` : "https://firestore.googleapis.com";
+const DOCUMENTS = `projects/${PROJECT_ID}/databases/(default)/documents`;
+export const FIRESTORE = `${FIRESTORE_HOST}/v1/${DOCUMENTS}`;
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -127,8 +130,15 @@ export async function fsGet(token, path) {
   // Rules deny reads of missing docs (they check resource.data), so 403 here means "not found or not yours".
   if (res.status === 404 || res.status === 403) return null;
   if (!res.ok) throw await fsFail(res, `Reading ${path}`);
-  const json = await res.json();
-  return { id: idOf(json.name), ...fromFields(json.fields || {}) };
+  return withMeta(await res.json());
+}
+
+// A document with its id. createTime and updateTime are set by Firestore itself, so nobody can fake them;
+// they are not enumerable: spreading the document into a new one does not save them as fields.
+function withMeta(json) {
+  return Object.defineProperties({ id: idOf(json.name), ...fromFields(json.fields || {}) }, {
+    createTime: { value: json.createTime }, updateTime: { value: json.updateTime },
+  });
 }
 
 // where: [[field, value], ...] equality filters
@@ -146,8 +156,35 @@ export async function fsQuery(token, collectionId, where = [], { limit = 500 } =
   });
   if (!res.ok) throw await fsFail(res, `Listing ${collectionId}`);
   const rows = await res.json();
-  return rows.filter((r) => r.document).map((r) => ({ id: idOf(r.document.name), ...fromFields(r.document.fields || {}) }));
+  return rows.filter((r) => r.document).map((r) => withMeta(r.document));
 }
+
+// Several writes that all succeed or all fail. Each: { path, set } (whole document), { path, update } (only the
+// given top-level fields of an existing document; ifUpdateTime: refuse when it changed since) or { path, delete: true }.
+export async function fsCommit(token, writes) {
+  const res = await fetch(`${FIRESTORE}:commit`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      writes: writes.map((w) => {
+        const name = `${DOCUMENTS}/${w.path}`;
+        if (w.delete) return { delete: name };
+        if (w.set) return { update: { name, fields: toFields(w.set) } };
+        return {
+          update: { name, fields: toFields(w.update) },
+          updateMask: { fieldPaths: Object.keys(w.update) },
+          currentDocument: w.ifUpdateTime ? { updateTime: w.ifUpdateTime } : { exists: true },
+        };
+      }),
+    }),
+  });
+  if (res.ok) return;
+  const err = await fsFail(res, "Saving");
+  err.conflict = res.status === 409 || res.status === 412 || (res.status === 400 && /precondition|does not match|base version/i.test(err.message));
+  throw err;
+}
+
+export const newId = () => crypto.randomBytes(15).toString("base64url").replace(/[-_]/g, "x");
 
 export async function fsCreate(token, collectionId, data) {
   const res = await fetch(`${FIRESTORE}/${collectionId}`, {

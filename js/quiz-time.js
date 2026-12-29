@@ -2,7 +2,8 @@
 //
 // One timer for the whole class: it starts when the quiz is published (or attempts are started
 // again) and ends after the quiz duration, whether or not a student has opened the quiz.
-// Every MCQ also has its own time (60 seconds unless the teacher sets another value).
+// Every MCQ also has its own time. The teacher sets it once for all MCQs of the quiz (mcqTimeSec, 60 seconds if
+// not set) and once for all short questions (sqTimeSec, 0 = no time of their own). One question can differ.
 //
 // The time comes from the server, not from the phone: a phone whose clock is wrong, or is
 // changed during the quiz, still sees the same end time as everyone else.
@@ -96,11 +97,39 @@ export function quizPhase(quiz, now = serverNow()) {
   return end && now >= end ? "over" : "live";
 }
 
-/** Seconds one question may stay open. 0 = no limit of its own (short questions, unless the teacher sets one). */
-export function questionSeconds(question) {
-  const own = Number(question?.questionTimeSec || 0);
-  if (own > 0) return Math.max(5, Math.round(own));
-  return question?.type === "theory" ? 0 : MCQ_SECONDS;
+const secondsOr = (value, otherwise) => (Number(value) > 0 ? Math.min(7200, Math.max(5, Math.round(Number(value)))) : otherwise);
+
+/** The time chosen for all MCQs / all short questions of a quiz. 0 = short questions have no time of their own. */
+export const mcqSecondsOf = (quiz) => secondsOr(quiz?.mcqTimeSec, MCQ_SECONDS);
+export const sqSecondsOf = (quiz) => secondsOr(quiz?.sqTimeSec, 0);
+
+/** Seconds one question may stay open. 0 = no limit of its own. */
+export function questionSeconds(question, quiz) {
+  return secondsOr(question?.questionTimeSec, question?.type === "theory" ? sqSecondsOf(quiz) : mcqSecondsOf(quiz));
+}
+
+/** For saving a quiz students can open: every question carries its time, so a page or app that is not updated yet obeys it too. */
+export const withQuestionTimes = (questions, quiz) => (questions || []).map((q) => ({ ...q, questionTimeSec: questionSeconds(q, quiz) }));
+
+/** For the quiz form: a question with the common time has no time of its own (0), so it follows a later change. */
+export const withoutCommonTimes = (questions, quiz) => (questions || []).map((q) => (
+  questionSeconds(q, quiz) === questionSeconds({ type: q.type }, quiz) ? { ...q, questionTimeSec: 0 } : q));
+
+/** "90 seconds", "5 minutes", "2 min 30 s". */
+export function formatSeconds(seconds) {
+  const s = Math.round(Number(seconds) || 0);
+  if (s <= 120) return `${s} seconds`;
+  return s % 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s / 60} minutes`;
+}
+
+/** "each MCQ 90 seconds, each short question 5 minutes", or "" when no question has a time of its own. */
+export function questionTimesText(quiz) {
+  const part = (theory, name) => {
+    const times = [...new Set((quiz?.questions || []).filter((q) => (q.type === "theory") === theory).map((q) => questionSeconds(q, quiz)))];
+    if (!times.length || (times.length === 1 && !times[0])) return "";
+    return times.length === 1 ? `each ${name} ${formatSeconds(times[0])}` : `${name}s have different times`;
+  };
+  return [part(false, "MCQ"), part(true, "short question")].filter(Boolean).join(", ");
 }
 
 /** 4:05, or 1:02:09 when an hour or more is left. */

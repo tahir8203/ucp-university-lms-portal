@@ -5,7 +5,9 @@
 import { qs, fmtDate, escapeHtml, formatFileSize } from "./utils.js";
 import { db, collection, query, where, onSnapshot } from "./firebase.js";
 import { fileHref } from "./fileStore.js";
-import { quizPhase, syncServerClock } from "./quiz-time.js";
+import { quizPhase, syncServerClock, questionTimesText } from "./quiz-time.js";
+import { withAnswers } from "./quiz-key.js";
+import { attemptTotals } from "./quiz-review.js";
 
 syncServerClock();
 
@@ -19,7 +21,7 @@ const SECTIONS = [
 ];
 
 // Collections streamed for the selected class.
-const STREAMS = ["enrollments", "lectures", "helpingMaterials", "assignments", "assignmentSubmissions", "quizzes", "quizDrafts", "quizAttempts"];
+const STREAMS = ["enrollments", "lectures", "helpingMaterials", "assignments", "assignmentSubmissions", "quizzes", "quizKeys", "quizDrafts", "quizAttempts"];
 
 const view = {
   teachers: [],
@@ -234,7 +236,8 @@ function assignmentsHtml() {
 }
 
 function quizzesHtml() {
-  const published = list("quizzes").map((q) => ({ ...q, kind: "published" }));
+  const keyOf = new Map(list("quizKeys").map((k) => [k.id, k]));
+  const published = list("quizzes").map((q) => ({ ...withAnswers(q, keyOf.get(q.id)), kind: "published" }));
   const pubNums = new Set(published.map((q) => Number(q.quizNumber)));
   const drafts = list("quizDrafts").map((q) => ({ ...q, kind: "draft" }));
   // A draft for a quiz that is already live is "unpublished changes"; keep both visible.
@@ -252,22 +255,23 @@ function quizzesHtml() {
   const questions = q.questions || [];
   const marks = questions.reduce((s, x) => s + (x.type === "theory" ? Number(x.maxMarks || 0) : 1), 0);
   const qAttempts = attempts.filter((a) => a.quizId === q.id).sort((a, b) => String(a.studentRollNo).localeCompare(String(b.studentRollNo)));
+  const scoreOf = (a) => Number(a.finalScore ?? a.score ?? attemptTotals(q, a).final);
   const letters = ["A", "B", "C", "D"];
   return `${menu("Quiz", items, view.quizId, "tc-quiz")}
     <div class="ws-detail-head"><div>
       <h3>${escapeHtml(q.title || `Quiz ${q.quizNumber}`)}</h3>
-      <p class="meta">${q.kind === "draft" ? "Draft (students cannot see it)" : "Published"} · ${questions.length} questions · ${marks} marks · ${escapeHtml(String(q.durationMin || "-"))} min${q.scheduledDate ? ` · Date ${escapeHtml(q.scheduledDate)}` : ""} · Anti-cheat ${q.antiCheatEnabled === false ? "off" : "on"}</p>
+      <p class="meta">${q.kind === "draft" ? "Draft (students cannot see it)" : "Published"} · ${questions.length} questions · ${marks} marks · ${escapeHtml(String(q.durationMin || "-"))} min${questionTimesText(q) ? ` (${escapeHtml(questionTimesText(q))})` : ""}${q.scheduledDate ? ` · Date ${escapeHtml(q.scheduledDate)}` : ""} · Anti-cheat ${q.antiCheatEnabled === false ? "off" : "on"}</p>
     </div></div>
     ${q.kind === "published" ? `
       ${tiles([
         { value: qAttempts.length, label: "Attempts" },
-        { value: qAttempts.length ? (qAttempts.reduce((s, a) => s + Number(a.finalScore ?? a.score ?? 0), 0) / qAttempts.length).toFixed(1) : "-", label: "Average score" },
+        { value: qAttempts.length ? (qAttempts.reduce((s, a) => s + scoreOf(a), 0) / qAttempts.length).toFixed(1) : "-", label: "Average score" },
         { value: qAttempts.filter((a) => a.theoryPending).length, label: "Theory to mark", tone: "amber" },
         { value: qAttempts.filter((a) => a.antiCheatTriggered).length, label: "Anti-cheat flags", tone: "red" },
       ])}
       <div class="table-wrap"><table class="ws-table"><thead><tr><th>Roll No</th><th>Name</th><th>Submitted</th><th>Score</th><th>Anti-cheat</th></tr></thead><tbody>
         ${qAttempts.map((a) => `<tr><td>${escapeHtml(a.studentRollNo || "")}</td><td>${escapeHtml(a.studentName || "")}</td><td>${fmtDate(a.submittedAt)}</td>
-          <td><strong>${escapeHtml(String(a.finalScore ?? a.score ?? 0))}/${escapeHtml(String(a.totalPossible || marks))}</strong>${a.theoryPending ? " <span class='meta'>(theory pending)</span>" : ""}</td>
+          <td><strong>${escapeHtml(String(scoreOf(a)))}/${escapeHtml(String(a.totalPossible || marks))}</strong>${a.theoryPending ? " <span class='meta'>(theory pending)</span>" : ""}</td>
           <td>${a.antiCheatTriggered ? `${escapeHtml(String(a.antiCheatViolationCount || 0))} warning(s)${a.locked ? ", locked" : ""}` : "OK"}</td></tr>`).join("") || "<tr><td colspan='5'>No attempts yet.</td></tr>"}
       </tbody></table></div>` : ""}
     <details class="ws-section"${q.kind === "draft" ? " open" : ""}><summary class="ws-section-title">Questions and answer key</summary>

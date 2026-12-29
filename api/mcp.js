@@ -8,8 +8,10 @@
 
 import {
   HttpError, unseal, idTokenFromRefresh, staffProfile, baseUrl, cors, readBody,
-  fsGet, fsQuery, fsCreate, fsSet, fsUpdate, fsDelete,
+  fsGet, fsQuery, fsCreate, fsSet, fsUpdate, fsDelete, fsCommit, newId,
 } from "./_mcp-lib.js";
+import { splitAnswers, withAnswers, countAnswers, carriesAnswers } from "../js/quiz-key.js";
+import { mcqSecondsOf, sqSecondsOf, withQuestionTimes } from "../js/quiz-time.js";
 
 export const config = { maxDuration: 60 };
 
@@ -85,6 +87,38 @@ function classLabel(c) {
   return `${c.name || ""} - ${c.subject || ""}${c.semester ? ` (${c.semester})` : ""}`.trim();
 }
 
+// A saved quiz with its answers, which are kept apart from it (quizKeys, teacher only).
+async function fullQuiz(ctx, quiz) {
+  return withAnswers(quiz, await fsGet(ctx.token, `quizKeys/${encodeURIComponent(quiz.id)}`));
+}
+
+// Saves a quiz and its answer key together. `existing`: the saved quiz it replaces, if any.
+async function saveLiveQuiz(ctx, live, existing, now) {
+  const { questions, answers } = splitAnswers(withQuestionTimes(live.questions, live));
+  const quizId = existing?.id || newId();
+  const oldKey = existing ? await fsGet(ctx.token, `quizKeys/${encodeURIComponent(quizId)}`) : null;
+  const key = {
+    teacherId: live.teacherId, classId: live.classId, answers, updatedAt: now,
+    sealedAt: oldKey?.sealedAt ? new Date(oldKey.sealedAt) : now,
+  };
+  await fsCommit(ctx.token, [
+    existing ? { path: `quizzes/${quizId}`, update: { ...live, questions } } : { path: `quizzes/${quizId}`, set: { ...live, questions, createdAt: now } },
+    { path: `quizKeys/${quizId}`, set: key },
+  ]);
+  return quizId;
+}
+
+// Seconds for every MCQ / every short question, from the connector's arguments.
+function checkSeconds(value, name, min) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n > 7200 || (n < 5 && n !== min)) throw bad(`${name} must be ${min === 0 ? "0 (no timer) or " : ""}between 5 and 7200 seconds.`);
+  return Math.round(n);
+}
+const timesFrom = (a) => ({
+  ...(a.mcq_seconds !== undefined ? { mcqTimeSec: checkSeconds(a.mcq_seconds, "mcq_seconds", 5) } : {}),
+  ...(a.short_question_seconds !== undefined ? { sqTimeSec: checkSeconds(a.short_question_seconds, "short_question_seconds", 0) } : {}),
+});
+
 const LETTERS = { a: 1, b: 2, c: 3, d: 4 };
 
 function buildQuestion(raw, i) {
@@ -135,6 +169,8 @@ function quizSummary(q, kind) {
     acceptingAttempts: kind === "draft" ? false : !!q.acceptingAttempts,
     ...(kind === "draft" ? {} : quizClock(q)),
     durationMin: q.durationMin,
+    mcqSeconds: mcqSecondsOf(q),
+    shortQuestionSeconds: sqSecondsOf(q), // 0 = no timer of their own
     scheduledDate: q.scheduledDate || "",
     questions: questions.length,
     mcq: questions.filter((x) => x.type !== "theory").length,
@@ -235,13 +271,15 @@ const TOOLS = [
         kind = "draft";
       }
       if (!q || (ctx.role !== "admin" && q.teacherId !== ctx.uid)) throw bad(`Quiz ${id} not found.`);
+      if (kind === "quiz") q = await fullQuiz(ctx, q);
       return {
         ...quizSummary(q, kind),
+        ...(q.keyMissing ? { warning: "The answer key of this quiz could not be read." } : {}),
         attemptLimit: q.attemptLimit || 1,
         antiCheatLimit: q.antiCheatLimit || 3,
         questionList: (q.questions || []).map((x, i) => (x.type === "theory"
           ? { n: i + 1, type: "theory", question: htmlToText(x.promptHtml), marks: x.maxMarks, model_answer: x.theoryAnswer || "" }
-          : { n: i + 1, type: "mcq", question: htmlToText(x.promptHtml), options: x.options, correct: "ABCD"[Number(x.correctIndex || 1) - 1] })),
+          : { n: i + 1, type: "mcq", question: htmlToText(x.promptHtml), options: x.options, correct: q.keyMissing ? null : "ABCD"[Number(x.correctIndex || 1) - 1] })),
       };
     },
   },
@@ -254,6 +292,8 @@ const TOOLS = [
       quiz_number: num("Quiz number, e.g. 1"),
       title: str("Quiz title, e.g. 'Quiz 1 - Lecture 4'"),
       duration_min: num("Time limit in minutes"),
+      mcq_seconds: num("Seconds for every MCQ, e.g. 90 (default 60). When they end, the question closes. duration_min should be long enough for all questions."),
+      short_question_seconds: num("Seconds for every short question, e.g. 300 (default 0 = no timer of their own)"),
       questions: { type: "array", items: QUESTION_SCHEMA, minItems: 1, description: "Questions in order" },
       publish: bool("true = publish now and open for attempts; false (default) = save as draft"),
       scheduled_date: str("Optional planned date YYYY-MM-DD shown to students"),
@@ -283,6 +323,7 @@ const TOOLS = [
         attemptLimit: Math.max(1, Math.min(10, Number(a.attempt_limit) || 1)),
         antiCheatEnabled: a.anti_cheat !== false,
         antiCheatLimit: Math.max(1, Math.min(10, Number(a.anti_cheat_limit) || 3)),
+        mcqTimeSec: mcqSecondsOf(), sqTimeSec: sqSecondsOf(), ...timesFrom(a),
         questions,
         scheduledDate: a.scheduled_date ? toDay(a.scheduled_date) : "",
       };
@@ -303,13 +344,7 @@ const TOOLS = [
           + "Ask the teacher, then call again with replace_existing=true, or use another quiz_number.");
       }
       const live = { ...payload, status: "published", acceptingAttempts: true, startedAt: now, publishedAt: now, updatedAt: now };
-      let quizId;
-      if (existing.length) {
-        quizId = existing[0].id;
-        await fsUpdate(ctx.token, `quizzes/${encodeURIComponent(quizId)}`, live);
-      } else {
-        quizId = await fsCreate(ctx.token, "quizzes", { ...live, createdAt: now });
-      }
+      const quizId = await saveLiveQuiz(ctx, live, existing[0], now);
       await fsDelete(ctx.token, `quizDrafts/${encodeURIComponent(draftId)}`).catch(() => {});
       return {
         saved: "published", quizId, class: classLabel(c), quizNumber, title: payload.title, durationMin,
@@ -345,16 +380,11 @@ const TOOLS = [
           attemptLimit: d.attemptLimit || 1,
           antiCheatEnabled: a.anti_cheat !== undefined ? !!a.anti_cheat : d.antiCheatEnabled !== false,
           antiCheatLimit: Math.max(1, Math.min(10, Number(d.antiCheatLimit || 3))),
+          mcqTimeSec: mcqSecondsOf(d), sqTimeSec: sqSecondsOf(d),
           questions: d.questions || [], scheduledDate: d.scheduledDate || "",
           status: "published", acceptingAttempts: true, startedAt: now, publishedAt: now, updatedAt: now,
         };
-        let quizId;
-        if (existing.length) {
-          quizId = existing[0].id;
-          await fsUpdate(ctx.token, `quizzes/${encodeURIComponent(quizId)}`, live);
-        } else {
-          quizId = await fsCreate(ctx.token, "quizzes", { ...live, createdAt: now });
-        }
+        const quizId = await saveLiveQuiz(ctx, live, existing[0], now);
         await fsDelete(ctx.token, `quizDrafts/${encodeURIComponent(id)}`);
         return { published: true, quizId, replacedExisting: existing.length > 0, ...quizClock(live) };
       }
@@ -387,12 +417,14 @@ const TOOLS = [
   },
   {
     name: "update_quiz_settings",
-    description: "Change a saved quiz's title, time limit, planned date or anti-cheat settings (questions are not changed). "
+    description: "Change a saved quiz's title, time limit, time per question, planned date or anti-cheat settings (question texts and answers are not changed). "
       + "While the quiz is running, a longer time limit gives every student more time, also those inside it.",
     inputSchema: S({
       quiz_id: str("Quiz id"),
       title: str("New title"),
       duration_min: num("New time limit in minutes"),
+      mcq_seconds: num("Seconds for every MCQ, e.g. 90. Students already inside a running quiz keep the old time."),
+      short_question_seconds: num("Seconds for every short question, 0 = no timer of their own"),
       scheduled_date: str("Planned date YYYY-MM-DD"),
       anti_cheat: bool("Anti-cheat on/off"),
       anti_cheat_limit: num("Warnings before lock (1-10)"),
@@ -412,8 +444,17 @@ const TOOLS = [
       if (a.anti_cheat !== undefined) u.antiCheatEnabled = !!a.anti_cheat;
       if (a.anti_cheat_limit !== undefined) u.antiCheatLimit = Math.max(1, Math.min(10, Number(a.anti_cheat_limit) || 3));
       if (a.attempt_limit !== undefined) u.attemptLimit = Math.max(1, Math.min(10, Number(a.attempt_limit) || 1));
+      const times = timesFrom(a);
+      Object.assign(u, times);
       if (!Object.keys(u).length) throw bad("Nothing to change.");
-      await fsUpdate(ctx.token, `quizzes/${encodeURIComponent(id)}`, { ...u, updatedAt: new Date() });
+      const now = new Date();
+      if (Object.keys(times).length) {
+        // Every question carries its time, so the new one is written into all questions of that type.
+        const plain = (quiz.questions || []).map((q) => ((q.type === "theory" ? times.sqTimeSec : times.mcqTimeSec) === undefined ? q : { ...q, questionTimeSec: 0 }));
+        const questions = withQuestionTimes(plain, { ...quiz, ...times });
+        if (carriesAnswers(questions)) await saveLiveQuiz(ctx, { ...u, teacherId: quiz.teacherId, classId: quiz.classId, questions, updatedAt: now }, quiz, now);
+        else await fsUpdate(ctx.token, `quizzes/${encodeURIComponent(id)}`, { ...u, questions, updatedAt: now });
+      } else await fsUpdate(ctx.token, `quizzes/${encodeURIComponent(id)}`, { ...u, updatedAt: now });
       return { quizId: id, title: u.title || quiz.title, changed: Object.keys(u) };
     },
   },
@@ -423,15 +464,17 @@ const TOOLS = [
     inputSchema: S({ quiz_id: str("Quiz id") }, ["quiz_id"]),
     annotations: { readOnlyHint: true, title: "Quiz results" },
     run: async (ctx, a) => {
-      const quiz = await getOwned(ctx, "quizzes", need(a, "quiz_id"), "Quiz");
+      const quiz = await fullQuiz(ctx, await getOwned(ctx, "quizzes", need(a, "quiz_id"), "Quiz"));
       const [attempts, enrollments] = await Promise.all([
         fsQuery(ctx.token, "quizAttempts", [["quizId", quiz.id], ...mine(ctx)], { limit: 2000 }),
         fsQuery(ctx.token, "enrollments", [["classId", quiz.classId], ...mine(ctx)], { limit: 1000 }),
       ]);
       const total = (quiz.questions || []).reduce((s, x) => s + (x.type === "theory" ? Number(x.maxMarks || 5) : 1), 0);
+      // An attempt the server has not marked yet (sent seconds ago) is counted here.
+      const mcqMarks = (t) => t.marking?.correct ?? (quiz.keyMissing ? 0 : countAnswers(quiz.questions, t.answers).correct);
       const rows = attempts.map((t) => ({
         rollNo: t.studentRollNo, name: t.studentName, attemptNo: t.attemptNo || 1,
-        score: Number(t.finalScore ?? (Number(t.mcqScore ?? t.score ?? 0) + Number(t.theoryScore || 0))),
+        score: Number(t.finalScore ?? (Number(t.mcqScore ?? t.score ?? mcqMarks(t)) + Number(t.theoryScore || 0))),
         outOf: Number(t.totalPossible || total),
         theoryPending: !!t.theoryPending,
         antiCheatWarnings: t.antiCheatTriggered ? Number(t.antiCheatViolationCount || 0) : 0,

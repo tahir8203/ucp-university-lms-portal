@@ -2,15 +2,7 @@
 // question-by-question review. The review shows the correct answers, so it is for the teacher only;
 // the student page uses the summary (marks and counts).
 import { escapeHtml } from "./utils.js";
-
-export function mcqKey(raw) {
-  if (raw === null || raw === undefined || raw === "") return null;
-  const n = Number(raw);
-  if (!Number.isInteger(n)) return null;
-  if (n >= 1 && n <= 4) return n;
-  if (n === 0) return 1;
-  return null;
-}
+import { mcqKey, carriesAnswers, countAnswers } from "./quiz-key.js";
 
 export function plainText(html) {
   return String(html || "")
@@ -45,30 +37,28 @@ export function submitReasonLabel(reason) {
 
 const letter = (i) => String.fromCharCode(65 + i);
 
-/** Marks and counts for one attempt, worked out from the quiz questions and the stored answers. */
+/**
+ * Marks and counts for one attempt. The teacher's page has the answer key and counts here. A student's page
+ * has no key: it uses the marking the server saved on the attempt. `marked` is false until that is there.
+ */
 export function attemptTotals(quiz, attempt) {
   const questions = quiz?.questions || [];
   const answers = attempt?.answers || [];
-  let correct = 0; let wrong = 0; let skipped = 0; let mcqTotal = 0; let theoryTotal = 0; let theoryAnswered = 0;
-  questions.forEach((q, i) => {
-    if (q.type === "theory") {
-      theoryTotal += Number(q.maxMarks || 5);
-      if (String(answers[i] ?? "").trim()) theoryAnswered += 1;
-      return;
-    }
-    mcqTotal += 1;
-    const chosen = mcqKey(answers[i]);
-    if (chosen === null) skipped += 1;
-    else if (chosen === mcqKey(q.correctIndex)) correct += 1;
-    else wrong += 1;
-  });
   const hasQuestions = questions.length > 0;
-  const mcq = hasQuestions ? correct : Number(attempt?.mcqScore ?? attempt?.score ?? 0);
+  const counted = countAnswers(questions, answers);
+  const { mcqTotal, theoryTotal, skipped } = counted;
+  const saved = attempt?.marking?.correct ?? attempt?.mcqScore ?? attempt?.score;
+  const hasKey = hasQuestions && (carriesAnswers(questions) || !mcqTotal);
+  const marked = hasKey || saved !== undefined;
+  const mcq = hasKey ? counted.correct : Number(saved ?? 0);
+  const correct = mcq;
+  const wrong = hasKey ? counted.wrong : Number(attempt?.marking?.wrong ?? Math.max(0, mcqTotal - skipped - mcq));
+  const theoryAnswered = questions.filter((q, i) => q.type === "theory" && String(answers[i] ?? "").trim()).length;
   const theory = Number(attempt?.theoryScore || 0);
   const total = hasQuestions ? mcqTotal + theoryTotal : Number(attempt?.totalPossible || attempt?.totalGradable || 0);
   const final = mcq + theory;
   return {
-    mcq, mcqTotal, theory, theoryTotal, final, total, correct, wrong, skipped, theoryAnswered,
+    marked, mcq, mcqTotal, theory, theoryTotal, final, total, correct, wrong, skipped, theoryAnswered,
     percent: total ? Math.round((final / total) * 1000) / 10 : 0,
   };
 }

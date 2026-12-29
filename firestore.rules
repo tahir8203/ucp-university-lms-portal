@@ -162,10 +162,31 @@ service cloud.firestore {
       allow delete: if ownsTeacherDoc();
     }
 
+    // Every signed-in student can read a quiz, so the correct answers must not be in it: they go to quizKeys.
+    // The pages take the answers out of all questions together, so looking at the first question is enough.
+    function hidesAnswers() {
+      return !("questions" in request.resource.data)
+        || request.resource.data.questions.size() == 0
+        || !request.resource.data.questions[0].keys().hasAny(["correctIndex", "theoryAnswer"]);
+    }
+
     match /quizzes/{quizId} {
       allow read: if signedIn();
-      allow create, update: if setsOwnTeacherId();
+      allow create: if setsOwnTeacherId() && hidesAnswers();
+      // A quiz saved before the answers were split off may still be archived, closed and so on.
+      allow update: if setsOwnTeacherId() && (hidesAnswers() || request.resource.data.questions == resource.data.questions);
       allow delete: if ownsTeacherDoc();
+    }
+
+    // Correct options and model answers of a quiz: the owning teacher only. Marking happens on the server (api/quiz-mark.js).
+    match /quizKeys/{quizId} {
+      allow read, delete: if ownsTeacherDoc();
+      allow create: if setsOwnTeacherId() && ownsQuizAfter(quizId);
+      allow update: if ownsTeacherDoc() && setsOwnTeacherId() && ownsQuizAfter(quizId);
+    }
+
+    function ownsQuizAfter(quizId) {
+      return getAfter(docPath("quizzes", quizId)).data.teacherId == request.auth.uid;
     }
 
     match /quizDrafts/{draftId} {
@@ -186,6 +207,8 @@ service cloud.firestore {
       allow create: if isMyKey(request.resource.data.studentKey)
         && request.resource.data.quizId is string
         && request.resource.data.answers is list
+        && !request.resource.data.keys().hasAny(["marking", "theoryMarks", "unlockedAt", "unlockedBy", "reviewedBy", "reviewedAt"])
+        && request.resource.data.get("theoryScore", 0) == 0
         && exists(docPath("quizzes", request.resource.data.quizId))
         && get(docPath("quizzes", request.resource.data.quizId)).data.teacherId == request.resource.data.teacherId;
       allow update: if ownsTeacherDoc()
