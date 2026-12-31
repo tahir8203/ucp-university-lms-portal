@@ -623,7 +623,10 @@ html.in-app .app-auth .app-footer { display: none; }
 .quiz-time-up .quiz-stopped-head > i, .quiz-time-up .quiz-stopped-head h4 { color: var(--warn); }
 
 /* ---- Time of one question: seconds and a bar that runs out ---- */
-.q-timer { margin: 4px 0 14px; padding: 10px 14px 12px; border-radius: 14px; background: var(--warn-soft); color: var(--warn); }
+.quiz-attempt-qno { scroll-margin-top: calc(var(--topbar-h) + 12px + env(safe-area-inset-top, 0px)); }
+/* It stays below the top bar while the student scrolls: on a small phone "Next" is far below the timer. */
+.q-timer { position: sticky; top: calc(var(--topbar-h) + 6px + env(safe-area-inset-top, 0px)); z-index: 11; margin: 4px 0 14px; padding: 8px 14px 10px; border-radius: 14px; background: var(--warn-soft); color: var(--warn); box-shadow: 0 4px 12px rgba(16, 32, 64, 0.12); }
+.q-timer.is-answered { background: var(--ok-soft); color: #0c6b47; }
 .q-timer p { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-weight: 600; font-size: 0.95rem; }
 .q-timer strong { min-width: 1.4em; font-size: 1.7rem; line-height: 1; text-align: right; font-variant-numeric: tabular-nums; }
 .q-timer-track { height: 8px; border-radius: 999px; background: rgba(0, 0, 0, 0.1); overflow: hidden; }

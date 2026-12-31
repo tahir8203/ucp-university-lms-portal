@@ -465,6 +465,14 @@ function nextOpenQuestion(from) {
   return -1;
 }
 
+// "Next" is below the options: on a small phone the new question would open half-way down, with its
+// first lines above the screen. Go up to where the question starts, only when it is out of sight.
+function showQuestionStart() {
+  const start = qs(".quiz-attempt-qno");
+  const barEnd = document.querySelector(".topbar")?.getBoundingClientRect().bottom || 0;
+  if (start && start.getBoundingClientRect().top < barEnd + 10) start.scrollIntoView({ block: "start", behavior: "instant" });
+}
+
 // The time of the question on the screen has ended: close it and go on with the quiz.
 function closeQuestionForTime(i) {
   quizRuntime.questionClosed[i] = true;
@@ -479,6 +487,7 @@ function closeQuestionForTime(i) {
   quizRuntime.note = next >= 0 ? `Time is over for question ${i + 1}. You are now on question ${next + 1}.` : "";
   persistQuizRuntime();
   renderQuizAttemptArea();
+  if (next >= 0) showQuestionStart();
 }
 
 // The quiz is over (time finished): nothing can be answered any more and the answers are sent
@@ -510,7 +519,7 @@ function paintQuizTimers() {
   const limit = questionSeconds(quizRuntime.quiz.questions[quizRuntime.idx], quizRuntime.quiz);
   const left = questionSecondsLeft(quizRuntime.idx);
   qs("#questionTimeLeft").textContent = questionClock(left, limit);
-  box.classList.toggle("is-low", left <= 10);
+  box.classList.toggle("is-low", left <= 10 && !quizRuntime.lockedMcq[quizRuntime.idx]);
   box.querySelector(".q-timer-fill").style.width = `${Math.min(100, (left / limit) * 100)}%`;
 }
 
@@ -807,7 +816,8 @@ function renderQuizAttemptArea() {
   }
   if (!locked && questionSecondsLeft(at) <= 0) quizRuntime.questionClosed[at] = true;
   const closed = !locked && quizRuntime.questionClosed[at];
-  const questionTimer = limitSeconds && !locked && !closed ? `<div class="q-timer" id="questionTimer" role="timer" aria-label="Time left for this question">
+  // The timer stays on the screen after the answer is given too, so a student always sees it.
+  const questionTimer = limitSeconds && !closed && (!locked || quizRuntime.questionEndMs[at]) ? `<div class="q-timer${locked ? " is-answered" : ""}" id="questionTimer" role="timer" aria-label="Time left for this question">
       <p><i class="bi bi-hourglass-split" aria-hidden="true"></i> <strong id="questionTimeLeft">${questionClock(questionSecondsLeft(at), limitSeconds)}</strong> <span>${limitSeconds > 120 ? "" : "seconds "}left<span class="q-timer-more"> for this question</span></span></p>
       <div class="q-timer-track"><div class="q-timer-fill"></div></div>
     </div>` : "";
@@ -904,6 +914,7 @@ function renderQuizAttemptArea() {
     quizRuntime.idx = Math.min(Math.max(0, index), quizRuntime.quiz.questions.length - 1);
     persistQuizRuntime();
     renderQuizAttemptArea();
+    showQuestionStart();
   };
   qs("#prevQBtn")?.addEventListener("click", () => goTo(quizRuntime.idx - 1));
   qs("#nextQBtn")?.addEventListener("click", () => goTo(quizRuntime.idx + 1));
